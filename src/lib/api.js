@@ -121,9 +121,12 @@ for (const client of [api, integrationClient]) {
 }
 
 const isLocalPosDataMode = () => POS_DATA_MODE === 'fixtures'
-const financeSessionHeaders = () => {
+const financeSessionHeaders = (company) => {
   const token = localStorage.getItem('jwt_token')
-  return token ? { 'X-Finance-Token': token } : {}
+  const headers = {}
+  if (token) headers['X-Finance-Token'] = token
+  if (company) headers['X-Company'] = company
+  return headers
 }
 const responseOf = (data) => ({ data, status: 200, headers: {}, config: {} })
 const unwrapEnvelope = (data) => data && typeof data === 'object' && !Array.isArray(data)
@@ -927,6 +930,7 @@ export const bankPaymentAPI = {
       befaPaymentId: request.befaPaymentId,
       cashRegisterId: request.cashRegisterId,
       cashierId: request.cashierId,
+      financeCompany: paymentContext.financeCompany || request.financeCompany || undefined,
       transactionType: paymentContext.transactionType === 'SALE' ? 'SALE' : 'PURCHASE',
       terminalScenarioId: request.terminalScenarioId || undefined,
       pricesIncludeVat: Boolean(request.pricesIncludeVat),
@@ -941,7 +945,7 @@ export const bankPaymentAPI = {
     const response = await integrationClient.post(
       paymentIntegrationConfig.endpoints.liveBankPayment,
       executionRequest,
-      { headers: financeSessionHeaders() },
+      { headers: financeSessionHeaders(paymentContext.financeCompany || request.financeCompany) },
     )
     return { ...response, data: response.data?.body ?? response.data?.data ?? response.data }
   },
