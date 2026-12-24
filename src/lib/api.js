@@ -67,6 +67,13 @@ export const API_ENDPOINTS = Object.freeze({
     lookup: (identifier) => `/api/v1/pos/bank-payments/lookup/${encodeURIComponent(identifier)}`,
     lookupAll: (identifier) => `/api/v1/pos/bank-payments/lookup/${encodeURIComponent(identifier)}/all`,
   }),
+  finance: Object.freeze({
+    billsList: '/api/bills/list',
+    invoicesList: '/api/invoices/list',
+    billByPaymentId: '/api/bill/by-payment-id',
+    invoiceByPaymentId: '/api/invoice/by-payment-id',
+    receiptByPaymentId: '/api/receipt/by-payment-id',
+  }),
 })
 
 const PAYMENT_INTEGRATION_MODE = import.meta.env.VITE_PAYMENT_INTEGRATION_MODE || 'http'
@@ -93,8 +100,7 @@ const integrationClient = axios.create({
 for (const client of [api, integrationClient]) {
   client.interceptors.request.use(
     (config) => {
-      const token = localStorage.getItem('jwt_token')
-      if (token) config.headers.Authorization = `Bearer ${token}`
+      // Don't add Authorization header - we use X-Finance-Token for Finance API calls
       return config
     },
     (error) => Promise.reject(error),
@@ -106,13 +112,19 @@ for (const client of [api, integrationClient]) {
       // Dispatch error to global error context for display
       // Show: 400 (bad requests), 500+ (server errors)
       // Don't show: 404 (not found - handled gracefully by UI)
-      reportApiError(error)
+      reportApiError(error, {
+        dispatchUnauthorized: !error.config?.suppressSessionLogout,
+      })
       return Promise.reject(ApiError.from(error))
     },
   )
 }
 
 const isLocalPosDataMode = () => POS_DATA_MODE === 'fixtures'
+const financeSessionHeaders = () => {
+  const token = localStorage.getItem('jwt_token')
+  return token ? { 'X-Finance-Token': token } : {}
+}
 const responseOf = (data) => ({ data, status: 200, headers: {}, config: {} })
 const unwrapEnvelope = (data) => data && typeof data === 'object' && !Array.isArray(data)
   && Object.keys(data).length === 1 && Object.hasOwn(data, 'data') ? data.data : data
@@ -497,15 +509,18 @@ function buildLocalItemReport() {
 
 // Transaction API
 export const transactionAPI = {
-  create: (data) => isLocalPosDataMode()
-    ? Promise.resolve(responseOf(buildMockTransaction(data, {
-      status: 'COMPLETED',
-      transactionType: 'PURCHASE',
-      grossAmount: data.lineItems.reduce((total, item) => total + (Number(item.unitPrice) * Number(item.quantity) - (Number(item.discountAmount) || 0)), 0),
-      netAmount: data.paymentTenders.reduce((total, tender) => total + (Number(tender.amountApplied) || 0), 0),
-      totalAmountPaid: data.paymentTenders.reduce((total, tender) => total + (Number(tender.amountApplied) || 0), 0),
-    })))
-    : api.post(API_ENDPOINTS.transactions.purchase, data),
+  create: (data) => {
+    if (isLocalPosDataMode()) {
+      return Promise.resolve(responseOf(buildMockTransaction(data, {
+        status: 'COMPLETED',
+        transactionType: 'PURCHASE',
+        grossAmount: data.lineItems.reduce((total, item) => total + (Number(item.unitPrice) * Number(item.quantity) - (Number(item.discountAmount) || 0)), 0),
+        netAmount: data.paymentTenders.reduce((total, tender) => total + (Number(tender.amountApplied) || 0), 0),
+        totalAmountPaid: data.paymentTenders.reduce((total, tender) => total + (Number(tender.amountApplied) || 0), 0),
+      })))
+    }
+    return api.post(API_ENDPOINTS.transactions.purchase, data, { headers: financeSessionHeaders() })
+  },
   preAuth: (data) => isLocalPosDataMode()
     ? Promise.resolve(responseOf(buildMockTransaction(data, {
       status: 'AUTHORIZED',
@@ -523,7 +538,9 @@ export const transactionAPI = {
     if (isLocalPosDataMode()) {
       throw new ApiError({ message: 'Transaction was not found in fixture storage.', status: 404 })
     }
-    return api.post(API_ENDPOINTS.transactions.capture(transactionId), data)
+    return api.post(API_ENDPOINTS.transactions.capture(transactionId), data, {
+      headers: financeSessionHeaders(),
+    })
   },
   cancel: async (transactionId, data) => {
     if (getMockTransaction(transactionId)) {
@@ -790,6 +807,66 @@ export const bankPaymentAPI = {
     const data = response.data?.body ?? response.data?.data ?? response.data
     return { ...response, data }
   },
+  getBillByPaymentId: async (befaPaymentId, company) => {
+    console.log('Calling getBillByPaymentId with:', { befaPaymentId, company })
+    const token = localStorage.getItem('jwt_token')
+    const headers = { 'X-Company': company }
+    if (token) headers['X-Finance-Token'] = token
+    const response = await integrationClient.get('/api/bill/by-payment-id', {
+      params: { befaPaymentId },
+      headers,
+    })
+    console.log('getBillByPaymentId response:', response)
+    const data = response.data?.body ?? response.data?.data ?? response.data
+    return { ...response, data }
+  },
+  getInvoiceByPaymentId: async (befaPaymentId, company) => {
+    console.log('Calling getInvoiceByPaymentId with:', { befaPaymentId, company })
+    const token = localStorage.getItem('jwt_token')
+    const headers = { 'X-Company': company }
+    if (token) headers['X-Finance-Token'] = token
+    const response = await integrationClient.get('/api/invoice/by-payment-id', {
+      params: { befaPaymentId },
+      headers,
+    })
+    console.log('getInvoiceByPaymentId response:', response)
+    const data = response.data?.body ?? response.data?.data ?? response.data
+    return { ...response, data }
+  },
+  getReceiptByPaymentId: async (befaPaymentId, company) => {
+    const token = localStorage.getItem('jwt_token')
+    const headers = { 'X-Company': company }
+    if (token) headers['X-Finance-Token'] = token
+    const response = await integrationClient.get(API_ENDPOINTS.finance.receiptByPaymentId, {
+      params: { befaPaymentId },
+      headers,
+      suppressSessionLogout: true,
+    })
+    const data = response.data?.body ?? response.data
+    return { ...response, data }
+  },
+  listBills: async (company, page = 1, pageSize = 50) => {
+    const token = localStorage.getItem('jwt_token')
+    const headers = { 'X-Company': company }
+    if (token) headers['X-Finance-Token'] = token
+    const response = await integrationClient.get(API_ENDPOINTS.finance.billsList, {
+      params: { page, pageSize },
+      headers,
+    })
+    const data = response.data?.body ?? response.data?.data ?? response.data
+    return { ...response, data }
+  },
+  listInvoices: async (company, page = 1, pageSize = 50) => {
+    const token = localStorage.getItem('jwt_token')
+    const headers = { 'X-Company': company }
+    if (token) headers['X-Finance-Token'] = token
+    const response = await integrationClient.get(API_ENDPOINTS.finance.invoicesList, {
+      params: { page, pageSize },
+      headers,
+    })
+    const data = response.data?.body ?? response.data?.data ?? response.data
+    return { ...response, data }
+  },
   getStatus: async (befaPaymentId) => {
     const response = await integrationClient.get(API_ENDPOINTS.bankPayments.status(befaPaymentId))
     return { ...response, data: response.data?.body ?? response.data?.data ?? response.data }
@@ -855,11 +932,17 @@ export const bankPaymentAPI = {
       pricesIncludeVat: Boolean(request.pricesIncludeVat),
       applyCustomerFee: Boolean(request.applyCustomerFee),
       applyWithholdingVat: Boolean(request.applyWithholdingVat),
+      withholdingVatRate: request.withholdingVatRate ?? null,
+      withholdingVatAmount: request.withholdingVatAmount ?? null,
       withholdingCertificateNumber: request.withholdingCertificateNumber || null,
       withholdingCertificateDate: request.withholdingCertificateDate || null,
       currencyCode: request.currencyCode || 'ETB',
     }
-    const response = await integrationClient.post(paymentIntegrationConfig.endpoints.liveBankPayment, executionRequest)
+    const response = await integrationClient.post(
+      paymentIntegrationConfig.endpoints.liveBankPayment,
+      executionRequest,
+      { headers: financeSessionHeaders() },
+    )
     return { ...response, data: response.data?.body ?? response.data?.data ?? response.data }
   },
 }

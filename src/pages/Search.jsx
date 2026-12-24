@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -8,8 +8,10 @@ import { searchAPI } from '@/lib/api'
 import { getApiErrorMessage } from '@/lib/apiError'
 import ErrorNotice from '@/components/ErrorNotice'
 import { format } from 'date-fns'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { formatCurrency, getStatusClasses, getStatusLabel } from '@/lib/format'
+import PaymentNotice from '@/components/PaymentNotice'
+import PersistentNotification from '@/components/PersistentNotification'
 
 const clearButtonPositions = {
   input: 'right-2',
@@ -45,6 +47,8 @@ function ClearableFilter({ value, label, onClear, placement = 'input', children 
 }
 
 export default function Search() {
+  const location = useLocation()
+  const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const searchKey = searchParams.toString()
   const currentPage = Math.max(0, Number(searchParams.get('page')) || 0)
@@ -59,7 +63,23 @@ export default function Search() {
   const [totalPages, setTotalPages] = useState(0)
   const [totalElements, setTotalElements] = useState(0)
   const [refreshVersion, setRefreshVersion] = useState(0)
+  const [paymentNotice, setPaymentNotice] = useState(location.state?.paymentNotice || null)
+  const [popupNotice, setPopupNotice] = useState(location.state?.paymentNotice || null)
+  const [transactionResponse, setTransactionResponse] = useState(location.state?.transactionResponse || null)
   const requestId = useRef(0)
+  const dismissPopupNotice = useCallback(() => setPopupNotice(null), [])
+
+  useEffect(() => {
+    const notice = location.state?.paymentNotice
+    const response = location.state?.transactionResponse
+    if (!notice && !response) return
+    if (notice) {
+      setPaymentNotice(notice)
+      setPopupNotice(notice)
+    }
+    if (response) setTransactionResponse(response)
+    navigate(`${location.pathname}${location.search}`, { replace: true, state: null })
+  }, [location, navigate])
 
   const updateFilter = (name, value) => {
     setFilters((currentFilters) => ({ ...currentFilters, [name]: value }))
@@ -129,10 +149,54 @@ export default function Search() {
 
   return (
     <div className="space-y-6">
+      {popupNotice && (
+        <PersistentNotification
+          type={popupNotice.type}
+          message={popupNotice.message}
+          onClose={dismissPopupNotice}
+          duration={3000}
+        />
+      )}
       <div>
         <h1 className="text-3xl font-bold text-gray-900">Search Transactions</h1>
         <p className="text-gray-500 mt-1">Find transactions using various filters</p>
       </div>
+
+      <PaymentNotice notice={paymentNotice} onDismiss={() => setPaymentNotice(null)} />
+
+      {transactionResponse && (
+        <Card>
+          <CardHeader className="flex flex-row items-start justify-between gap-4">
+            <div>
+              <CardTitle>{transactionResponse.transactionType || (transactionResponse.transactionId ? 'Transaction' : 'Backend error')} response</CardTitle>
+              <p className="mt-1 text-sm text-gray-500">The backend returned the following transaction details.</p>
+            </div>
+            <Button type="button" variant="outline" size="sm" onClick={() => setTransactionResponse(null)}>Dismiss</Button>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {transactionResponse.transactionId && (
+              <dl className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
+                <div><dt className="text-gray-500">Transaction ID</dt><dd className="mt-1 font-medium">{transactionResponse.transactionId}</dd></div>
+                <div><dt className="text-gray-500">Status</dt><dd className="mt-1 font-medium">{getStatusLabel(transactionResponse.status)}</dd></div>
+                <div><dt className="text-gray-500">Net amount</dt><dd className="mt-1 font-medium">{formatCurrency(transactionResponse.netAmount, transactionResponse.currencyCode)}</dd></div>
+                <div><dt className="text-gray-500">Withholding VAT</dt><dd className="mt-1 font-medium">−{formatCurrency(Math.abs(Number(transactionResponse.withholdingVatAmount) || 0), transactionResponse.currencyCode)}</dd></div>
+              </dl>
+            )}
+            {!transactionResponse.transactionId && (
+              <p className="text-sm text-red-700">{transactionResponse.message || transactionResponse.detail || transactionResponse.error || 'The transaction could not be completed.'}</p>
+            )}
+            <details className="border-t border-gray-100 pt-4">
+              <summary className="cursor-pointer text-sm font-medium text-[#9B2635]">View complete backend response</summary>
+              <pre className="mt-3 max-h-96 overflow-auto rounded-md bg-gray-50 p-4 text-xs text-gray-700">{JSON.stringify(transactionResponse, null, 2)}</pre>
+            </details>
+            {transactionResponse.transactionId && (
+              <Link className="inline-flex text-sm font-semibold text-[#9B2635] hover:text-[#7D1E2A]" to={`/transactions/${encodeURIComponent(transactionResponse.transactionId)}`}>
+                Open transaction details
+              </Link>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>

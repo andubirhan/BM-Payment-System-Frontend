@@ -10,7 +10,8 @@ import { bankPaymentAPI, paymentIntegrationConfig, pricingAPI, transactionAPI } 
 import { getApiErrorMessage } from '@/lib/apiError'
 import { isValidCalendarDate } from '@/lib/dateValidation'
 import { formatCurrency, getCurrencyCode, getStatusClasses, getStatusLabel } from '@/lib/format'
-import { calculateTotals } from '@/lib/pricing'
+import { calculateTotals, roundMoney } from '@/lib/pricing'
+import { getWithholdingVatAmount } from '@/lib/withholding'
 import ErrorNotice from '@/components/ErrorNotice'
 import PersistentNotification from '@/components/PersistentNotification'
 
@@ -48,6 +49,10 @@ function adjustTenderAmounts(tenders, totalAmount) {
   })
 }
 
+function hasUsablePaymentTenders(tenders) {
+  return Array.isArray(tenders) && tenders.some((tender) => Number(tender.amountTendered) > 0)
+}
+
 function getAuthorizationAmount(payment, calculatedAmount) {
   return payment?.lineItems?.length && Number.isFinite(calculatedAmount)
     ? calculatedAmount
@@ -65,6 +70,15 @@ function ensureIdempotencyKey(value) {
 
 const BEFA_TRANSACTION_TYPES = ['PURCHASE', 'PRE_AUTH']
 const ACTION_TRANSACTION_TYPES = ['CAPTURE', 'CANCEL_AUTH', 'REFUND', 'REVERSAL']
+const PAYMENT_METHOD_OPTIONS = [
+  { value: 'CASH', label: 'Cash' },
+  { value: 'CARD', label: 'Card' },
+  { value: 'MOBILE_MONEY', label: 'Mobile money' },
+  { value: 'QR', label: 'QR payment' },
+  { value: 'BANK_TRANSFER', label: 'Bank transfer' },
+  { value: 'CHECK', label: 'Check' },
+  { value: 'VOUCHER', label: 'Voucher' },
+]
 
 function transactionTypeLabel(transactionType) {
   return {
@@ -126,12 +140,24 @@ function transactionRequestFrom(
   pricesIncludeVat,
   applyCustomerFee,
   applyWithholdingVat,
+  withholdingInputSource,
+  withholdingVatRate,
+  withholdingVatAmount,
+  fallbackTenderMethod,
   withholdingCertificateNumber,
   withholdingCertificateDate,
   tenderAmount,
   transactionCurrencyCode,
 ) {
   const finalAmountDue = tenderAmount && Number(tenderAmount) > 0 ? Number(tenderAmount) : amountDue
+  const sourceTenders = hasUsablePaymentTenders(payment.paymentTenders)
+    ? adjustTenderAmounts(payment.paymentTenders, finalAmountDue)
+    : [{
+        paymentMethod: fallbackTenderMethod,
+        paymentProvider: '',
+        amountTendered: finalAmountDue,
+        amountApplied: finalAmountDue,
+      }]
   const common = {
     idempotencyKey: payment.idempotencyKey,
     befaPaymentId: payment.befaPaymentId,
@@ -139,14 +165,20 @@ function transactionRequestFrom(
     cashierId: payment.cashierId ?? '',
     customerName: payment.customerName,
     customerTin: payment.customerTin,
+    financeCompany: payment.financeCompany,
     businessTransactionType: payment.businessTransactionType || 'PURCHASE',
     currencyCode: transactionCurrencyCode,
     pricesIncludeVat,
     applyCustomerFee: payment.businessTransactionType === 'SALE' && applyCustomerFee,
     applyWithholdingVat,
+    withholdingVatRate: applyWithholdingVat && withholdingInputSource === 'percentage'
+      ? withholdingVatRate : null,
+    withholdingVatAmount: applyWithholdingVat && withholdingInputSource === 'amount'
+      ? withholdingVatAmount
+      : (payment.withholdingVatAmount || payment.withholding_vat_amount || null),
     withholdingCertificateNumber: applyWithholdingVat ? withholdingCertificateNumber.trim() : null,
     withholdingCertificateDate: applyWithholdingVat ? withholdingCertificateDate : null,
-    paymentTenders: adjustTenderAmounts(payment.paymentTenders || [], finalAmountDue).map((tender) => ({
+    paymentTenders: sourceTenders.map((tender) => ({
       paymentMethod: String(tender.paymentMethod || 'CASH').toUpperCase().replaceAll(' ', '_'),
       paymentProvider: tender.paymentProvider || '',
       amountTendered: Number(tender.amountTendered) || 0,
@@ -213,7 +245,7 @@ function executionRequestFrom(payment) {
 export default function NewTransaction({ actionsOnly = false }) {
   const location = useLocation()
   const navigate = useNavigate()
-  const returnTo = location.state?.from || '/search'
+  const returnTo = actionsOnly ? location.state?.from || '/search' : '/search'
   const [transactionType, setTransactionType] = useState(actionsOnly
     ? ''
     : location.state?.transactionType === 'PRE_AUTH' ? 'PRE_AUTH' : 'PURCHASE')
@@ -223,6 +255,9 @@ export default function NewTransaction({ actionsOnly = false }) {
   const [pricesIncludeVat, setPricesIncludeVat] = useState(true)
   const [applyCustomerFee, setApplyCustomerFee] = useState(false)
   const [applyWithholdingVat, setApplyWithholdingVat] = useState(false)
+  const [withholdingInputSource, setWithholdingInputSource] = useState('')
+  const [withholdingRateInput, setWithholdingRateInput] = useState('')
+  const [withholdingAmountInput, setWithholdingAmountInput] = useState('')
   const [withholdingCertificateNumber, setWithholdingCertificateNumber] = useState('')
   const [withholdingCertificateDate, setWithholdingCertificateDate] = useState('')
   const [requestIds, setRequestIds] = useState({ befaPaymentId: '', cashRegisterId: '', cashierId: '' })
@@ -230,6 +265,7 @@ export default function NewTransaction({ actionsOnly = false }) {
   const [captureAmount, setCaptureAmount] = useState('')
   const [refundAmount, setRefundAmount] = useState('')
   const [tenderAmount, setTenderAmount] = useState('')
+  const [fallbackTenderMethod, setFallbackTenderMethod] = useState('CASH')
   const [actionReason, setActionReason] = useState('')
   const [actionIdempotencyKey, setActionIdempotencyKey] = useState(createIdempotencyKey)
   const [payment, setPayment] = useState(null)
@@ -281,12 +317,46 @@ export default function NewTransaction({ actionsOnly = false }) {
     serviceFeeRate,
   )
   const authorizationAmount = getAuthorizationAmount(payment, pricingTotals.totalNet)
-  const withholdingVatRate = payment?.businessTransactionType === 'SALE'
+  const configuredWithholdingVatRate = payment?.businessTransactionType === 'SALE'
     ? saleWithholdingVatRate : purchaseWithholdingVatRate
+  const withholdingVatRate = withholdingInputSource === 'percentage'
+    ? Number(withholdingRateInput) / 100
+    : withholdingInputSource === 'amount' && pricingTotals.totalVat > 0
+      ? Number(withholdingAmountInput) / pricingTotals.totalVat
+      : 0
   const withholdingVatAmount = applyWithholdingVat
-    ? Math.round((pricingTotals.totalVat * withholdingVatRate + Number.EPSILON) * 100) / 100
+    ? withholdingInputSource === 'amount'
+      ? roundMoney(Number(withholdingAmountInput) || 0)
+      : roundMoney(pricingTotals.totalVat * withholdingVatRate)
     : 0
+  const displayedWithholdingVatRate = applyWithholdingVat
+    ? withholdingVatRate : configuredWithholdingVatRate
   const amountDue = Math.max(0, Math.round((authorizationAmount - withholdingVatAmount + Number.EPSILON) * 100) / 100)
+  const handleWithholdingToggle = (checked) => {
+    setApplyWithholdingVat(checked)
+    if (checked && configuredWithholdingVatRate > 0) {
+      setWithholdingInputSource('percentage')
+      setWithholdingRateInput((configuredWithholdingVatRate * 100).toFixed(2))
+      setWithholdingAmountInput('')
+    } else {
+      setWithholdingInputSource('')
+      setWithholdingRateInput('')
+      setWithholdingAmountInput('')
+    }
+    setValidationErrors((current) => ({ ...current, withholdingVat: '' }))
+  }
+  const handleWithholdingRateChange = (value) => {
+    setWithholdingRateInput(value)
+    setWithholdingAmountInput('')
+    setWithholdingInputSource(value === '' ? '' : 'percentage')
+    setValidationErrors((current) => ({ ...current, withholdingVat: '' }))
+  }
+  const handleWithholdingAmountChange = (value) => {
+    setWithholdingAmountInput(value)
+    setWithholdingRateInput('')
+    setWithholdingInputSource(value === '' ? '' : 'amount')
+    setValidationErrors((current) => ({ ...current, withholdingVat: '' }))
+  }
   const inactiveVatCategories = (payment?.lineItems || [])
     .filter((item) => !item.vatExempt
       && !vatRates.some((rate) => rate.categoryCode === item.vatCategory && rate.active))
@@ -333,6 +403,39 @@ export default function NewTransaction({ actionsOnly = false }) {
       setHealth({ status: 'ready', message: 'Payment data loaded from router. Ready to process.' })
     }
   }, [location.state])
+
+  useEffect(() => {
+    if (!payment || !BEFA_TRANSACTION_TYPES.includes(transactionType)) {
+      setApplyWithholdingVat(false)
+      setWithholdingInputSource('')
+      setWithholdingRateInput('')
+      setWithholdingAmountInput('')
+      setWithholdingCertificateNumber('')
+      setWithholdingCertificateDate('')
+      return
+    }
+
+    const businessType = payment.businessTransactionType
+      || (String(payment.transactionType || '').toUpperCase() === 'SALE' ? 'SALE' : 'PURCHASE')
+    const amount = getWithholdingVatAmount(payment, businessType)
+    if (amount > 0) {
+      setApplyWithholdingVat(true)
+      setWithholdingInputSource('amount')
+      setWithholdingRateInput('')
+      setWithholdingAmountInput(amount.toFixed(2))
+    } else {
+      setApplyWithholdingVat(false)
+      setWithholdingInputSource('')
+      setWithholdingRateInput('')
+      setWithholdingAmountInput('')
+    }
+    setWithholdingCertificateNumber(
+      payment.withholdingCertificateNumber || payment.withholding_certificate_number || '',
+    )
+    setWithholdingCertificateDate(
+      String(payment.withholdingCertificateDate || payment.withholding_certificate_date || '').slice(0, 10),
+    )
+  }, [payment, transactionType])
 
   const loadPayment = useCallback(async (identifiers = requestIds) => {
     setLoadingPayment(true)
@@ -536,15 +639,29 @@ export default function NewTransaction({ actionsOnly = false }) {
       setValidationErrors({ autoCaptureAmount: 'Automatic capture must be an amount with up to two decimals, between zero and the authorization amount.' })
       return
     }
+    const enteredWithholdingRate = Number(withholdingRateInput)
+    const enteredWithholdingAmount = Number(withholdingAmountInput)
+    const withholdingValueError = pricingTotals.totalVat <= 0
+      ? 'Withholding VAT requires a positive VAT total.'
+      : withholdingInputSource === 'percentage'
+      ? (!Number.isFinite(enteredWithholdingRate) || enteredWithholdingRate <= 0 || enteredWithholdingRate > 100)
+        ? 'Enter a withholding rate greater than 0% and no more than 100%.'
+        : ''
+      : withholdingInputSource === 'amount'
+        ? (!Number.isFinite(enteredWithholdingAmount) || enteredWithholdingAmount <= 0
+          || Math.round(enteredWithholdingAmount * 100) / 100 !== enteredWithholdingAmount
+          || enteredWithholdingAmount > pricingTotals.totalVat)
+          ? `Enter a withholding amount greater than zero and no more than ${formatCurrency(pricingTotals.totalVat, transactionCurrencyCode)}.`
+          : ''
+        : 'Enter a withholding rate or amount.'
     if (usesBefaPreview && applyWithholdingVat
-        && (!withholdingVatRate || !withholdingCertificateNumber.trim() || !withholdingCertificateDate
-          || !isValidCalendarDate(withholdingCertificateDate))) {
+        && (withholdingValueError || !withholdingCertificateNumber.trim()
+          || !withholdingCertificateDate || !isValidCalendarDate(withholdingCertificateDate))) {
       setValidationErrors({
-        withholdingVat: !withholdingVatRate
-          ? 'A withholding VAT rate must be configured before this option can be used.'
-          : !withholdingCertificateNumber.trim() || !withholdingCertificateDate
+        withholdingVat: withholdingValueError
+          || (!withholdingCertificateNumber.trim() || !withholdingCertificateDate
             ? 'Enter the withholding certificate number and date.'
-            : 'Enter a valid certificate date with a four-digit year, month 1–12, and day 1–31.',
+            : 'Enter a valid certificate date with a four-digit year, month 1–12, and day 1–31.'),
       })
       return
     }
@@ -570,6 +687,10 @@ export default function NewTransaction({ actionsOnly = false }) {
           pricesIncludeVat,
           applyCustomerFee,
           applyWithholdingVat,
+          withholdingInputSource,
+          withholdingVatRate,
+          withholdingVatAmount,
+          fallbackTenderMethod,
           withholdingCertificateNumber,
           withholdingCertificateDate,
           tenderAmount,
@@ -612,7 +733,17 @@ export default function NewTransaction({ actionsOnly = false }) {
         REVERSAL: ['REVERSED'],
       }
       if (successfulStatuses[transactionType]?.includes(resultStatus)) {
-        returnWithNotice('success', `${transactionTypeLabel(transactionType)} transaction completed successfully.`, transaction)
+        const approvalStatus = String(transaction?.financeApprovalStatus || '').toUpperCase()
+        const approvalNotice = ['PENDING', 'RETRY_WAIT'].includes(approvalStatus)
+          ? ' Finance approval is queued and will retry automatically if needed.'
+          : approvalStatus === 'NEEDS_ATTENTION'
+            ? ' Finance approval needs attention; the payment remains successful.'
+            : ''
+        returnWithNotice(
+          'success',
+          `${transactionTypeLabel(transactionType)} transaction completed successfully.${approvalNotice}`,
+          transaction,
+        )
       } else if (['FAILED', 'FAILURE', 'UNSUCCESSFUL', 'UNSUCCESS', 'ERROR', 'DECLINED', 'REJECTED', 'CANCELLED', 'CANCELED'].includes(resultStatus)) {
         returnWithNotice('error', `Transaction failed${transaction?.message ? `: ${transaction.message}` : '.'}`, transaction)
       }
@@ -634,8 +765,23 @@ export default function NewTransaction({ actionsOnly = false }) {
     setSubmitError('')
     try {
       const response = await bankPaymentAPI.getStatus(payment.befaPaymentId)
-      setResult(response.data?.body ?? response.data?.data ?? response.data)
+      const record = response.data?.body ?? response.data?.data ?? response.data
+      setResult(record)
       setOutcomeUnknown(false)
+      const resultStatus = String(record?.status || '').toUpperCase()
+      const successfulStatuses = transactionType === 'PRE_AUTH'
+        ? ['AUTHORIZED', 'AUTHORISED']
+        : ['SETTLED', 'COMPLETED', 'SUCCESS', 'PAID']
+      const failedStatuses = ['FAILED', 'FAILURE', 'UNSUCCESSFUL', 'UNSUCCESS', 'ERROR', 'DECLINED', 'REJECTED', 'CANCELLED', 'CANCELED']
+      if (!actionsOnly && BEFA_TRANSACTION_TYPES.includes(transactionType)
+          && (successfulStatuses.includes(resultStatus) || failedStatuses.includes(resultStatus))) {
+        returnWithNotice(
+          successfulStatuses.includes(resultStatus) ? 'success' : 'error',
+          `${transactionTypeLabel(transactionType)} transaction ${successfulStatuses.includes(resultStatus) ? 'completed successfully.' : 'failed.'}`,
+          record,
+        )
+        return
+      }
       await loadPendingTransactions(pendingRange)
     } catch (error) {
       if (error.status === 404) setSubmitError('No transaction has been recorded for this BEFA payment yet. Wait for the reconciliation window before starting a new payment.')
@@ -649,9 +795,17 @@ export default function NewTransaction({ actionsOnly = false }) {
   const usesBefaPreview = BEFA_TRANSACTION_TYPES.includes(transactionType)
   const selectedTypeLabel = transactionTypeLabel(transactionType)
   const actionAvailable = isActionAvailable(transactionType, payment)
+  const hasPreviewTenders = hasUsablePaymentTenders(payment?.paymentTenders)
   const displayedTenders = payment
     ? usesBefaPreview
-      ? adjustTenderAmounts(payment.paymentTenders || [], amountDue)
+      ? hasPreviewTenders
+        ? adjustTenderAmounts(payment.paymentTenders, amountDue)
+        : [{
+            paymentMethod: fallbackTenderMethod,
+            paymentProvider: '',
+            amountTendered: amountDue,
+            amountApplied: amountDue,
+          }]
       : payment.paymentTenders || []
     : []
   const displayedPaymentTotal = getPaymentTotal({ ...payment, paymentTenders: displayedTenders })
@@ -828,17 +982,49 @@ export default function NewTransaction({ actionsOnly = false }) {
                         <input
                           type="checkbox"
                           checked={applyWithholdingVat}
-                          onChange={(event) => setApplyWithholdingVat(event.target.checked)}
-                          disabled={!withholdingVatRate}
+                          onChange={(event) => handleWithholdingToggle(event.target.checked)}
+                          disabled={!pricingReady || pricingTotals.totalVat <= 0}
                           className="mt-0.5 h-4 w-4 rounded border-gray-300 text-[#9B2635] focus:ring-[#9B2635] disabled:opacity-50"
                         />
                         <span>
-                          <span className="font-medium">Apply withholding VAT ({(withholdingVatRate * 100).toFixed(2)}%)</span>
-                          <span className="mt-1 block text-xs text-gray-600">Calculated from the VAT amount. The full invoice total remains recorded; withholding reduces the cash/card amount due.</span>
+                          <span className="font-medium">Apply withholding VAT ({(displayedWithholdingVatRate * 100).toFixed(2)}%)</span>
+                          <span className="mt-1 block text-xs text-gray-600">Enter a rate or amount; the other is calculated from the VAT total. Withholding reduces the cash/card amount due.</span>
                         </span>
                       </label>
                       {applyWithholdingVat && (
                         <div className="grid gap-3 sm:grid-cols-2">
+                          <Field label="Withholding rate (%)">
+                            <Input
+                              type="number"
+                              min="0.01"
+                              max="100"
+                              step="0.01"
+                              value={withholdingInputSource === 'amount'
+                                ? (withholdingVatRate * 100).toFixed(4)
+                                : withholdingRateInput}
+                              onChange={(event) => handleWithholdingRateChange(event.target.value)}
+                              disabled={withholdingInputSource === 'amount'}
+                              required={withholdingInputSource !== 'amount'}
+                              aria-invalid={Boolean(validationErrors.withholdingVat && withholdingInputSource === 'percentage')}
+                              autoComplete="off"
+                            />
+                          </Field>
+                          <Field label={`Withholding amount (${transactionCurrencyCode})`}>
+                            <Input
+                              type="number"
+                              min="0.01"
+                              max={pricingTotals.totalVat}
+                              step="0.01"
+                              value={withholdingInputSource === 'percentage'
+                                ? withholdingVatAmount.toFixed(2)
+                                : withholdingAmountInput}
+                              onChange={(event) => handleWithholdingAmountChange(event.target.value)}
+                              disabled={withholdingInputSource === 'percentage'}
+                              required={withholdingInputSource !== 'percentage'}
+                              aria-invalid={Boolean(validationErrors.withholdingVat && withholdingInputSource === 'amount')}
+                              autoComplete="off"
+                            />
+                          </Field>
                           <Field label="Withholding certificate number">
                             <Input
                               value={withholdingCertificateNumber}
@@ -938,6 +1124,32 @@ export default function NewTransaction({ actionsOnly = false }) {
 
               <section aria-labelledby="tenders-heading">
                 <h2 id="tenders-heading" className="mb-3 text-sm font-semibold text-gray-900">Payment breakdown</h2>
+                {usesBefaPreview && !hasPreviewTenders && (
+                  <div className="mb-4 grid gap-3 rounded-lg border border-blue-200 bg-blue-50 p-4 sm:grid-cols-2">
+                    <Field label="Payment method">
+                      <select
+                        value={fallbackTenderMethod}
+                        onChange={(event) => setFallbackTenderMethod(event.target.value)}
+                        className="mt-1 w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:border-[#9B2635] focus:outline-none focus:ring-2 focus:ring-[#9B2635]"
+                      >
+                        {PAYMENT_METHOD_OPTIONS.map((option) => (
+                          <option key={option.value} value={option.value}>{option.label}</option>
+                        ))}
+                      </select>
+                    </Field>
+                    <Field label={`Tender amount (${transactionCurrencyCode})`}>
+                      <Input
+                        type="number"
+                        value={amountDue.toFixed(2)}
+                        readOnly
+                        aria-describedby="automatic-tender-amount-help"
+                      />
+                    </Field>
+                    <p id="automatic-tender-amount-help" className="text-xs text-blue-900 sm:col-span-2">
+                      This single tender is set to the exact amount due after VAT and withholding. It updates automatically when the calculated amount changes.
+                    </p>
+                  </div>
+                )}
                 <div className="space-y-2">
                   {displayedTenders.map((tender, index) => (
                     <div key={`${tender.paymentMethod || 'tender'}-${index}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-200 px-4 py-3">

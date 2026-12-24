@@ -126,6 +126,12 @@ export default function TransactionDetail() {
                 <Value label="Idempotency key" value={transaction.idempotencyKey} />
                 <Value label="Bank transaction ID" value={transaction.bankTransactionId} />
                 <div><dt className="text-xs font-medium text-gray-500">Status</dt><dd className="mt-1"><span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${getStatusClasses(transaction.status)}`}>{getStatusLabel(transaction.status)}</span></dd></div>
+                {transaction.financeApprovalStatus && transaction.financeApprovalStatus !== 'NOT_REQUIRED' && (
+                  <Value
+                    label="Finance approval"
+                    value={String(transaction.financeApprovalStatus).replaceAll('_', ' ')}
+                  />
+                )}
                 <Value label="Type" value={transaction.transactionType} />
                 <Value label="Customer" value={transaction.customerName || 'Guest'} />
                 <Value label="TIN (TAX Identification number)" value={transaction.customerTin || transaction.tin} />

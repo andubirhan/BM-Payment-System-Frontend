@@ -1,15 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Plus, RefreshCw, Search } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import ErrorNotice from '@/components/ErrorNotice'
+import PaymentNotice from '@/components/PaymentNotice'
+import PersistentNotification from '@/components/PersistentNotification'
 import { getApiErrorMessage } from '@/lib/apiError'
 import { formatCurrency, getStatusClasses, getStatusLabel } from '@/lib/format'
 import { searchAPI, transactionAPI } from '@/lib/api'
 
 export default function Sales() {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const [paymentNotice, setPaymentNotice] = useState(location.state?.paymentNotice || null)
+  const [popupNotice, setPopupNotice] = useState(location.state?.paymentNotice || null)
+  const dismissPopupNotice = useCallback(() => setPopupNotice(null), [])
   const [sales, setSales] = useState([])
   const [salesLoading, setSalesLoading] = useState(true)
   const [salesError, setSalesError] = useState('')
@@ -29,6 +36,14 @@ export default function Sales() {
   const pendingLoadStarted = useRef(false)
   const salesRequestId = useRef(0)
   const pendingRequestId = useRef(0)
+
+  useEffect(() => {
+    const notice = location.state?.paymentNotice
+    if (!notice) return
+    setPaymentNotice(notice)
+    setPopupNotice(notice)
+    navigate(`${location.pathname}${location.search}`, { replace: true, state: null })
+  }, [location, navigate])
 
   const loadSales = useCallback(async () => {
     const requestId = ++salesRequestId.current
@@ -129,15 +144,25 @@ export default function Sales() {
 
   return (
     <div className="space-y-6">
+      {popupNotice && (
+        <PersistentNotification
+          type={popupNotice.type}
+          message={popupNotice.message}
+          onClose={dismissPopupNotice}
+          duration={3000}
+        />
+      )}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold text-gray-900">SALE</h1>
           <p className="mt-1 text-gray-500">Start a sale and review recent sales.</p>
         </div>
-        <Link to="/payment-router" state={{ transactionType: 'SALE' }}>
+        <Link to="/payment-router" state={{ transactionType: 'SALE', from: '/sales' }}>
           <Button><Plus className="mr-2 h-4 w-4" />New sale</Button>
         </Link>
       </div>
+
+      <PaymentNotice notice={paymentNotice} onDismiss={() => setPaymentNotice(null)} />
 
       <Card>
         <CardHeader className="flex flex-row items-center justify-between gap-3">

@@ -7,11 +7,11 @@ import CompanyFooter from '@/components/CompanyFooter'
 import CompanyLogo from '@/components/CompanyLogo'
 
 export default function Login() {
-  const [username, setUsername] = useState('')
+  const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const location = useLocation()
-  const { login, loading, isAuthenticated } = useAuth()
+  const { login, loading, sessionReady, isAuthenticated } = useAuth()
 
   if (isAuthenticated()) {
     return <Navigate to="/" replace />
@@ -21,12 +21,12 @@ export default function Login() {
     e.preventDefault()
     setError('')
 
-    if (!username.trim() || !password) {
-      setError('Please enter both username and password')
+    if (!email.trim() || !password) {
+      setError('Please enter both email and password')
       return
     }
 
-    const result = await login(username.trim(), password)
+    const result = await login(email.trim(), password)
     if (!result.success) {
       setError(result.error || 'Login failed')
     }
@@ -54,21 +54,21 @@ export default function Login() {
 
           <form onSubmit={handleSubmit} className="space-y-6">
             <div>
-              <label htmlFor="username" className="block text-sm font-medium text-gray-700 mb-2">
-                Username
+              <label htmlFor="email" className="block text-sm font-medium text-gray-700 mb-2">
+                Email
               </label>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                   <User className="h-5 w-5 text-gray-400" />
                 </div>
                 <input
-                  id="username"
-                  type="text"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
+                  id="email"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
                   className="block w-full rounded-lg border border-gray-300 py-2 pl-10 pr-3 text-sm focus:border-[#9B2635] focus:ring-2 focus:ring-[#9B2635]"
-                  placeholder="Enter your username"
-                  autoComplete="username"
+                  placeholder="Enter your email"
+                  autoComplete="email"
                   required
                   aria-invalid={Boolean(error)}
                 />
@@ -99,23 +99,13 @@ export default function Login() {
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || !sessionReady}
               className="flex w-full justify-center rounded-lg border border-transparent bg-[#9B2635] px-4 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[#7D1E2A] focus:outline-none focus:ring-2 focus:ring-[#9B2635] focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {loading ? 'Signing in...' : 'Sign in'}
+              {!sessionReady ? 'Checking session...' : loading ? 'Signing in...' : 'Sign in'}
             </button>
           </form>
 
-          <div className="mt-6 pt-6 border-t border-gray-200">
-            <p className="text-xs text-gray-500 text-center">
-              <strong>Demo Credentials:</strong>
-            </p>
-            <div className="mt-2 space-y-1 text-xs text-gray-600">
-              <p>Admin: admin / admin123</p>
-              <p>Cashier: cashier / cashier123</p>
-              <p>Manager: manager / manager123</p>
-            </div>
-          </div>
         </div>
 
       </div>

@@ -1,9 +1,10 @@
-import { useState, useCallback, useEffect } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { CheckCircle2, CircleAlert, Clock3, CreditCard, LoaderCircle, RefreshCw, RotateCcw, Wifi, Plus, Trash2, X } from 'lucide-react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { bankPaymentAPI, pricingAPI, transactionAPI } from '@/lib/api'
 import { formatCurrency, getCurrencyCode, getStatusLabel } from '@/lib/format'
 import { calculateLineItemTotal, calculateTotals, roundMoney } from '@/lib/pricing'
+import { getWithholdingVatAmount } from '@/lib/withholding'
 import { getApiErrorMessage } from '@/lib/apiError'
 import { isValidCalendarDate } from '@/lib/dateValidation'
 import CurrencySelect from '@/components/CurrencySelect'
@@ -40,6 +41,18 @@ const initialForm = {
   paymentTenders: [{ ...initialPaymentTender }],
 }
 
+function toFormLineItem(item) {
+  return {
+    itemCode: item.itemCode || '',
+    itemName: item.itemName || '',
+    unitPrice: String(item.unitPrice || ''),
+    quantity: String(item.quantity || '1'),
+    discountAmount: String(item.discountAmount || '0'),
+    vatExempt: item.vatExempt || false,
+    vatCategory: item.vatCategory || 'STANDARD',
+  }
+}
+
 function calculateTotalTendered(paymentTenders) {
   return paymentTenders.reduce((sum, tender) => sum + (Number(tender.amountTendered) || 0), 0)
 }
@@ -58,6 +71,9 @@ export default function TerminalPurchase() {
   const [currencyCode, setCurrencyCode] = useState(getCurrencyCode)
   const [applyCustomerFee, setApplyCustomerFee] = useState(false)
   const [applyWithholdingVat, setApplyWithholdingVat] = useState(false)
+  const [withholdingInputSource, setWithholdingInputSource] = useState('')
+  const [withholdingRateInput, setWithholdingRateInput] = useState('')
+  const [withholdingAmountInput, setWithholdingAmountInput] = useState('')
   const [withholdingCertificateNumber, setWithholdingCertificateNumber] = useState('')
   const [withholdingCertificateDate, setWithholdingCertificateDate] = useState('')
   const [vatRates, setVatRates] = useState([])
@@ -77,6 +93,7 @@ export default function TerminalPurchase() {
   const [terminalScenarios, setTerminalScenarios] = useState([])
   const [terminalScenarioId, setTerminalScenarioId] = useState('')
   const [terminalScenarioError, setTerminalScenarioError] = useState('')
+  const returnTimer = useRef(null)
 
   useEffect(() => {
     let active = true
@@ -112,9 +129,27 @@ export default function TerminalPurchase() {
     return () => { active = false }
   }, [])
 
+  const returnToPage = useCallback((notice, destination = returnTo) => {
+    if (returnTimer.current) {
+      clearTimeout(returnTimer.current)
+      returnTimer.current = null
+    }
+    navigate(destination, {
+      replace: true,
+      state: notice ? { paymentNotice: notice } : null,
+    })
+  }, [navigate, returnTo])
+
   const closeTerminal = useCallback(() => {
-    if (!busy) navigate(returnTo, { replace: true })
-  }, [busy, navigate, returnTo])
+    if (!busy) {
+      const completed = state.code === 'APPROVED' || state.code === 'DECLINED'
+      returnToPage(notification, completed ? '/search' : returnTo)
+    }
+  }, [busy, notification, returnTo, returnToPage, state.code])
+
+  useEffect(() => () => {
+    if (returnTimer.current) clearTimeout(returnTimer.current)
+  }, [])
 
   useEffect(() => {
     const closeOnEscape = (event) => {
@@ -146,7 +181,7 @@ export default function TerminalPurchase() {
         cashierId: preloadedData.cashierId || current.cashierId,
         customerName: preloadedData.customerName || current.customerName,
         customerTin: preloadedData.customerTin || current.customerTin,
-        lineItems: preloadedData.lineItems?.length ? preloadedData.lineItems : current.lineItems,
+        lineItems: Array.isArray(preloadedData.lineItems) ? preloadedData.lineItems.map(toFormLineItem) : [],
         paymentTenders: preloadedData.paymentTenders?.length ? preloadedData.paymentTenders : current.paymentTenders,
       }))
       setState({ code: 'IDLE', message: 'Payment data loaded from router. Ready to process.' })
@@ -154,24 +189,97 @@ export default function TerminalPurchase() {
   }, [location.state])
 
   useEffect(() => {
+    if (!payment) {
+      setApplyWithholdingVat(false)
+      setWithholdingInputSource('')
+      setWithholdingRateInput('')
+      setWithholdingAmountInput('')
+      setWithholdingCertificateNumber('')
+      setWithholdingCertificateDate('')
+      return
+    }
+
+    const amount = getWithholdingVatAmount(payment, payment.businessTransactionType || 'SALE')
+    if (amount > 0) {
+      setApplyWithholdingVat(true)
+      setWithholdingInputSource('amount')
+      setWithholdingRateInput('')
+      setWithholdingAmountInput(amount.toFixed(2))
+    } else {
+      setApplyWithholdingVat(false)
+      setWithholdingInputSource('')
+      setWithholdingRateInput('')
+      setWithholdingAmountInput('')
+    }
+    setWithholdingCertificateNumber(
+      payment.withholdingCertificateNumber || payment.withholding_certificate_number || '',
+    )
+    setWithholdingCertificateDate(
+      String(payment.withholdingCertificateDate || payment.withholding_certificate_date || '').slice(0, 10),
+    )
+  }, [payment])
+
+  const totals = calculateTotals(form.lineItems, pricesIncludeVat, applyCustomerFee, vatRates, serviceFeeRate)
+  const amountOnlySource = payment && form.lineItems.length === 0
+    ? Number(payment.amountInCents ?? payment.netAmount ?? payment.grossAmount)
+    : null
+  const invoiceTotal = Number.isFinite(amountOnlySource) ? amountOnlySource : totals.totalNet
+  const withholdingVatRate = withholdingInputSource === 'percentage'
+    ? Number(withholdingRateInput) / 100
+    : withholdingInputSource === 'amount' && totals.totalVat > 0
+      ? Number(withholdingAmountInput) / totals.totalVat
+      : 0
+  const withholdingVatAmount = applyWithholdingVat
+    ? withholdingInputSource === 'amount'
+      ? roundMoney(Number(withholdingAmountInput) || 0)
+      : roundMoney(totals.totalVat * withholdingVatRate)
+    : 0
+  const displayedWithholdingVatRate = applyWithholdingVat
+    ? withholdingVatRate : saleWithholdingVatRate
+  const amountDue = roundMoney(Math.max(0, invoiceTotal - withholdingVatAmount))
+  const totalTendered = calculateTotalTendered(form.paymentTenders)
+  const changeDue = roundMoney(Math.max(0, totalTendered - amountDue))
+
+  useEffect(() => {
     if (payment && amountDue > 0) {
       setForm(current => ({
         ...current,
-        paymentTenders: current.paymentTenders.map((tender, index) => 
-          index === 0 
+        paymentTenders: current.paymentTenders.map((tender, index) =>
+          index === 0
             ? { ...tender, amountTendered: String(amountDue) }
             : tender
         ),
       }))
     }
-  }, [pricesIncludeVat, applyCustomerFee, applyWithholdingVat, payment])
+  }, [amountDue, payment])
 
-  const totals = calculateTotals(form.lineItems, pricesIncludeVat, applyCustomerFee, vatRates, serviceFeeRate)
-  const withholdingVatAmount = applyWithholdingVat
-    ? roundMoney(totals.totalVat * saleWithholdingVatRate) : 0
-  const amountDue = roundMoney(Math.max(0, totals.totalNet - withholdingVatAmount))
-  const totalTendered = calculateTotalTendered(form.paymentTenders)
-  const changeDue = roundMoney(Math.max(0, totalTendered - amountDue))
+  const handleWithholdingToggle = (checked) => {
+    setApplyWithholdingVat(checked)
+    if (checked && saleWithholdingVatRate > 0) {
+      setWithholdingInputSource('percentage')
+      setWithholdingRateInput((saleWithholdingVatRate * 100).toFixed(2))
+      setWithholdingAmountInput('')
+    } else {
+      setWithholdingInputSource('')
+      setWithholdingRateInput('')
+      setWithholdingAmountInput('')
+    }
+    setValidationErrors((current) => ({ ...current, withholdingVat: '' }))
+  }
+
+  const handleWithholdingRateChange = (value) => {
+    setWithholdingRateInput(value)
+    setWithholdingAmountInput('')
+    setWithholdingInputSource(value === '' ? '' : 'percentage')
+    setValidationErrors((current) => ({ ...current, withholdingVat: '' }))
+  }
+
+  const handleWithholdingAmountChange = (value) => {
+    setWithholdingAmountInput(value)
+    setWithholdingRateInput('')
+    setWithholdingInputSource(value === '' ? '' : 'amount')
+    setValidationErrors((current) => ({ ...current, withholdingVat: '' }))
+  }
 
   const updateForm = useCallback((path, value) => {
     setForm(current => {
@@ -227,12 +335,26 @@ export default function TerminalPurchase() {
       || Number(autoCaptureAmount) > amountDue)) {
       errors.autoCaptureAmount = 'Automatic capture must be an amount with up to two decimals, between zero and the authorization amount'
     }
-    if (applyWithholdingVat && !saleWithholdingVatRate) {
-      errors.withholdingVat = 'A Sale withholding VAT rate must be configured before this option can be used.'
-    } else if (applyWithholdingVat && (!withholdingCertificateNumber.trim() || !withholdingCertificateDate)) {
-      errors.withholdingVat = 'Enter the withholding certificate number and date.'
-    } else if (applyWithholdingVat && !isValidCalendarDate(withholdingCertificateDate)) {
-      errors.withholdingVat = 'Enter a valid certificate date with a four-digit year, month 1–12, and day 1–31.'
+    if (applyWithholdingVat) {
+      const enteredRate = Number(withholdingRateInput)
+      const enteredAmount = Number(withholdingAmountInput)
+      if (totals.totalVat <= 0) {
+        errors.withholdingVat = 'Withholding VAT requires a positive VAT total.'
+      } else if (withholdingInputSource === 'percentage'
+          && (!Number.isFinite(enteredRate) || enteredRate <= 0 || enteredRate > 100)) {
+        errors.withholdingVat = 'Enter a withholding rate greater than 0% and no more than 100%.'
+      } else if (withholdingInputSource === 'amount'
+          && (!Number.isFinite(enteredAmount) || enteredAmount <= 0
+            || Math.round(enteredAmount * 100) / 100 !== enteredAmount
+            || enteredAmount > totals.totalVat)) {
+        errors.withholdingVat = `Enter a withholding amount greater than zero and no more than ${formatCurrency(totals.totalVat, currencyCode)}.`
+      } else if (!withholdingInputSource) {
+        errors.withholdingVat = 'Enter a withholding rate or amount.'
+      } else if (!withholdingCertificateNumber.trim() || !withholdingCertificateDate) {
+        errors.withholdingVat = 'Enter the withholding certificate number and date.'
+      } else if (!isValidCalendarDate(withholdingCertificateDate)) {
+        errors.withholdingVat = 'Enter a valid certificate date with a four-digit year, month 1–12, and day 1–31.'
+      }
     }
     if (isPreAuthFlow && applyWithholdingVat
         && Number(autoCaptureAmount) > 0 && Number(autoCaptureAmount) !== amountDue) {
@@ -243,7 +365,9 @@ export default function TerminalPurchase() {
     if (!form.cashRegisterId.trim()) errors.cashRegisterId = 'Register ID is required'
     if (!form.cashierId.trim()) errors.cashierId = 'Cashier ID is required'
     
-    if (form.lineItems.length === 0) errors.lineItems = 'At least one item is required'
+    if (form.lineItems.length === 0 && !(Number.isFinite(amountOnlySource) && amountOnlySource > 0)) {
+      errors.lineItems = 'At least one item or a valid BEFA invoice amount is required'
+    }
     
     form.lineItems.forEach((item, index) => {
       if (!item.vatExempt && !vatRates.some((rate) => rate.categoryCode === item.vatCategory && rate.active)) {
@@ -286,20 +410,10 @@ export default function TerminalPurchase() {
       // Pre-fill form with BEFA data if available
       if (befaData.customerName) updateForm('customerName', befaData.customerName)
       if (befaData.customerTin) updateForm('customerTin', befaData.customerTin)
-      if (befaData.lineItems && befaData.lineItems.length > 0) {
-        setForm(current => ({
-          ...current,
-          lineItems: befaData.lineItems.map(item => ({
-            itemCode: item.itemCode || '',
-            itemName: item.itemName || '',
-            unitPrice: String(item.unitPrice || ''),
-            quantity: String(item.quantity || '1'),
-            discountAmount: String(item.discountAmount || '0'),
-            vatExempt: item.vatExempt || false,
-            vatCategory: item.vatCategory || 'STANDARD',
-          }))
-        }))
-      }
+      setForm(current => ({
+        ...current,
+        lineItems: Array.isArray(befaData.lineItems) ? befaData.lineItems.map(toFormLineItem) : [],
+      }))
       
       setState({ code: 'READY', message: 'Sale loaded. Review and confirm before charging.' })
     } catch (requestError) {
@@ -329,6 +443,10 @@ export default function TerminalPurchase() {
           pricesIncludeVat,
           applyCustomerFee,
           applyWithholdingVat,
+          withholdingVatRate: applyWithholdingVat && withholdingInputSource === 'percentage'
+            ? withholdingVatRate : null,
+          withholdingVatAmount: applyWithholdingVat && withholdingInputSource === 'amount'
+            ? withholdingVatAmount : null,
           withholdingCertificateNumber: applyWithholdingVat ? withholdingCertificateNumber.trim() : null,
           withholdingCertificateDate: applyWithholdingVat ? withholdingCertificateDate : null,
           currencyCode,
@@ -354,6 +472,10 @@ export default function TerminalPurchase() {
             pricesIncludeVat,
             applyCustomerFee,
             applyWithholdingVat,
+            withholdingVatRate: applyWithholdingVat && withholdingInputSource === 'percentage'
+              ? withholdingVatRate : null,
+            withholdingVatAmount: applyWithholdingVat && withholdingInputSource === 'amount'
+              ? withholdingVatAmount : null,
             withholdingCertificateNumber: applyWithholdingVat ? withholdingCertificateNumber.trim() : null,
             withholdingCertificateDate: applyWithholdingVat ? withholdingCertificateDate : null,
             currencyCode,
@@ -378,7 +500,7 @@ export default function TerminalPurchase() {
               serviceFeeAmount: totals.totalServiceFee,
               netAmount: totals.totalNet,
               withholdingVatApplied: applyWithholdingVat,
-              withholdingVatRate: applyWithholdingVat ? saleWithholdingVatRate : 0,
+              withholdingVatRate: applyWithholdingVat ? withholdingVatRate : 0,
               withholdingVatAmount,
               lineItems: form.lineItems.map((item) => {
                 const line = calculateLineItemTotal(
@@ -414,18 +536,25 @@ export default function TerminalPurchase() {
             : 'Payment is still being confirmed. Do not retry; check status shortly.',
       })
 
-      setNotification({
+      const notice = {
         type: isSuccess ? 'success' : isFailure ? 'error' : 'info',
         message: isSuccess
-          ? (isPreAuthFlow ? 'Sale pre-authorization created successfully.' : 'Transaction completed successfully!')
+          ? (isPreAuthFlow
+            ? 'Sale pre-authorization created successfully.'
+            : `Transaction completed successfully!${['PENDING', 'RETRY_WAIT'].includes(String(record?.financeApprovalStatus || '').toUpperCase())
+              ? ' Finance approval is queued and will retry automatically if needed.'
+              : record?.financeApprovalStatus === 'NEEDS_ATTENTION'
+                ? ' Finance approval needs attention; the payment remains successful.'
+                : ''}`)
           : isFailure
             ? 'The bank declined the transaction.'
             : 'Payment is pending confirmation. Do not retry; use Check status.',
-      })
+      }
+      setNotification(notice)
 
       if (isSuccess || isFailure) {
-        setTimeout(() => {
-          navigate(returnTo, { replace: true })
+        returnTimer.current = setTimeout(() => {
+          returnToPage(notice, '/search')
         }, 2000)
       }
     } catch (requestError) {
@@ -453,14 +582,20 @@ export default function TerminalPurchase() {
             ? 'Payment was not approved.'
             : 'Payment remains pending. Check again shortly.',
       })
-      setNotification({
+      const notice = {
         type: isSettled ? 'success' : isDeclined ? 'error' : 'info',
         message: isSettled
           ? 'The bank confirmed this payment.'
           : isDeclined
             ? 'The bank declined this payment.'
             : 'The bank has not confirmed this payment yet. Do not retry.',
-      })
+      }
+      setNotification(notice)
+      if (isSettled || isDeclined) {
+        returnTimer.current = setTimeout(() => {
+          returnToPage(notice, '/search')
+        }, 2000)
+      }
     } catch (requestError) {
       setState({ code: 'OUTCOME_UNKNOWN', message: 'Status could not be confirmed.' })
       setError(getApiErrorMessage(requestError, 'Unable to check payment status.'))
@@ -476,8 +611,12 @@ export default function TerminalPurchase() {
     setPayment(null)
     setResult(null)
     setError('')
+    setNotification(null)
     setValidationErrors({})
     setApplyWithholdingVat(false)
+    setWithholdingInputSource('')
+    setWithholdingRateInput('')
+    setWithholdingAmountInput('')
     setWithholdingCertificateNumber('')
     setWithholdingCertificateDate('')
     setPreAuthIdempotencyKey(createIdempotencyKey())
@@ -647,17 +786,45 @@ export default function TerminalPurchase() {
                       <input
                         type="checkbox"
                         checked={applyWithholdingVat}
-                        onChange={(event) => setApplyWithholdingVat(event.target.checked)}
-                        disabled={!saleWithholdingVatRate}
+                        onChange={(event) => handleWithholdingToggle(event.target.checked)}
+                        disabled={!pricingReady || totals.totalVat <= 0}
                         className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-950 text-cyan-500 focus:ring-cyan-400 disabled:opacity-50"
                       />
                       <span>
-                        <span className="font-medium">Apply Sale withholding VAT ({(saleWithholdingVatRate * 100).toFixed(2)}%)</span>
-                        <span className="mt-1 block text-xs text-slate-400">Calculated from the VAT amount. The full invoice total remains recorded; withholding reduces cash/card due.</span>
+                        <span className="font-medium">Apply Sale withholding VAT ({(displayedWithholdingVatRate * 100).toFixed(2)}%)</span>
+                        <span className="mt-1 block text-xs text-slate-400">Enter a rate or amount; the other is calculated from the VAT total. Withholding reduces cash/card due.</span>
                       </span>
                     </label>
                     {applyWithholdingVat && (
                       <div className="grid gap-3 sm:grid-cols-2">
+                        <Field
+                          label="Withholding rate (%)"
+                          type="number"
+                          min="0.01"
+                          max="100"
+                          step="0.01"
+                          value={withholdingInputSource === 'amount'
+                            ? (withholdingVatRate * 100).toFixed(4)
+                            : withholdingRateInput}
+                          onChange={handleWithholdingRateChange}
+                          disabled={withholdingInputSource === 'amount'}
+                          required={withholdingInputSource !== 'amount'}
+                          invalid={Boolean(validationErrors.withholdingVat && withholdingInputSource === 'percentage')}
+                        />
+                        <Field
+                          label={`Withholding amount (${currencyCode})`}
+                          type="number"
+                          min="0.01"
+                          max={totals.totalVat}
+                          step="0.01"
+                          value={withholdingInputSource === 'percentage'
+                            ? withholdingVatAmount.toFixed(2)
+                            : withholdingAmountInput}
+                          onChange={handleWithholdingAmountChange}
+                          disabled={withholdingInputSource === 'percentage'}
+                          required={withholdingInputSource !== 'percentage'}
+                          invalid={Boolean(validationErrors.withholdingVat && withholdingInputSource === 'amount')}
+                        />
                         <Field
                           label="Withholding certificate number"
                           value={withholdingCertificateNumber}
@@ -734,6 +901,11 @@ export default function TerminalPurchase() {
                       <Plus className="h-3 w-3" /> Add
                     </button>
                   </div>
+                  {form.lineItems.length === 0 && (
+                    <p className="mb-3 text-xs text-slate-400">
+                      This invoice has no detailed line items. The outstanding amount is used without inferring VAT.
+                    </p>
+                  )}
                   {form.lineItems.map((item, index) => (
                     <div key={index} className="mb-3 rounded border border-slate-700 bg-slate-950/50 p-3">
                       <div className="mb-2 flex justify-between">
@@ -749,6 +921,11 @@ export default function TerminalPurchase() {
                         )}
                       </div>
                       <div className="grid gap-2 sm:grid-cols-2">
+                        <Field
+                          label="Item code"
+                          value={item.itemCode}
+                          onChange={(value) => updateForm(`lineItems.${index}.itemCode`, value)}
+                        />
                         <Field
                           label="Name"
                           value={item.itemName}
@@ -893,7 +1070,7 @@ export default function TerminalPurchase() {
                 <div className="mt-4 space-y-2 text-sm">
                   <div className="flex justify-between">
                     <span className="text-slate-400">Subtotal before VAT</span>
-                    <span className="font-semibold">{formatCurrency(totals.totalGross, currencyCode)}</span>
+                    <span className="font-semibold">{formatCurrency(form.lineItems.length === 0 ? invoiceTotal : totals.totalGross, currencyCode)}</span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-slate-400">VAT</span>
@@ -912,7 +1089,7 @@ export default function TerminalPurchase() {
                   <div className="mt-3 border-t border-slate-700 pt-3">
                     <div className="flex justify-between">
                       <span className="font-semibold">Invoice total</span>
-                      <span className="font-bold">{formatCurrency(totals.totalNet, currencyCode)}</span>
+                      <span className="font-bold">{formatCurrency(invoiceTotal, currencyCode)}</span>
                     </div>
                     <div className="mt-2 flex justify-between">
                       <span className="font-semibold">Cash/card due</span>
@@ -1028,7 +1205,19 @@ export default function TerminalPurchase() {
   )
 }
 
-function Field({ label, value, onChange, error, invalid = false, type = 'text', step = '1', min }) {
+function Field({
+  label,
+  value,
+  onChange,
+  error,
+  invalid = false,
+  type = 'text',
+  step = '1',
+  min,
+  max,
+  disabled = false,
+  required = label.includes('required') || label.includes('ID'),
+}) {
   return (
     <label className="block text-sm font-medium text-slate-200">
       {label}
@@ -1043,8 +1232,10 @@ function Field({ label, value, onChange, error, invalid = false, type = 'text', 
         type={type}
         step={step}
         min={min}
+        max={max}
+        disabled={disabled}
+        required={required}
         aria-invalid={Boolean(error || invalid)}
-        required={label.includes('required') || label.includes('ID')}
       />
       {error && <p className="mt-1 text-xs text-rose-400">{error}</p>}
     </label>

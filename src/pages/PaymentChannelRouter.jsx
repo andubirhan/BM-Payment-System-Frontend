@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { bankPaymentAPI } from '@/lib/api'
 import { getApiErrorMessage } from '@/lib/apiError'
+import { getWithholdingVatAmount } from '@/lib/withholding'
 import ErrorNotice from '@/components/ErrorNotice'
 
 const TRANSACTION_OPTIONS = {
@@ -27,6 +28,13 @@ const INITIAL_IDENTIFIERS = {
   befaPaymentId: '',
   cashierId: 'cashier-001',
   cashRegisterId: 'reg-001',
+  company: 'sample',
+}
+
+function generateFallbackTin() {
+  return Array.from({ length: 10 }, (_, index) => (
+    Math.floor(Math.random() * (index === 0 ? 9 : 10)) + (index === 0 ? 1 : 0)
+  )).join('')
 }
 
 export default function PaymentChannelRouter() {
@@ -53,6 +61,7 @@ export default function PaymentChannelRouter() {
       befaPaymentId: identifiers.befaPaymentId.trim(),
       cashierId: identifiers.cashierId.trim(),
       cashRegisterId: identifiers.cashRegisterId.trim(),
+      company: identifiers.company.trim(),
       transactionType,
     }
 
@@ -60,21 +69,131 @@ export default function PaymentChannelRouter() {
       setError('Choose whether this transaction is a sale or a purchase.')
       return
     }
-    if (!request.befaPaymentId || !request.cashierId || !request.cashRegisterId) {
-      setError('Enter the BEFA payment ID, cashier ID, and register ID.')
+    if (!request.befaPaymentId || !request.company) {
+      setError('Enter the BEFA payment ID and company.')
       return
+    }
+    const returnTo = location.state?.from || (transactionType === 'SALE' ? '/sales' : '/transactions')
+    // Cashier ID and Register ID are optional for Finance API but kept for POS system
+    if (!request.cashierId || !request.cashRegisterId) {
+      console.warn('Cashier ID and Register ID are optional but recommended for POS tracking')
     }
 
     setLoading(true)
     setError('')
 
     try {
-      const response = await bankPaymentAPI.getBefaPayment(request)
+      let response
+      if (transactionType === 'PURCHASE') {
+        // For purchases, load bill from Finance API using BEFA payment ID
+        response = await bankPaymentAPI.getBillByPaymentId(request.befaPaymentId, request.company)
+      } else {
+        // For sales, load the Finance receipt using its reference
+        response = await bankPaymentAPI.getReceiptByPaymentId(request.befaPaymentId, request.company)
+      }
+
+      // Map Finance API response to frontend expected format
+      const financeData = response.data
+      const isBill = transactionType === 'PURCHASE'
+      const isReceipt = transactionType === 'SALE'
+      const party = isBill ? financeData?.vendor : financeData?.customer
+      const partyTin = [
+        party?.tin,
+        party?.tin_number,
+        party?.tax_id_number,
+        party?.taxIdNumber,
+        financeData?.customerTin,
+        financeData?.customer_tin,
+        financeData?.tin,
+      ].find(value => String(value ?? '').trim())
+      const customerTin = String(partyTin ?? '').trim() || generateFallbackTin()
+      const withholdingVatAmount = getWithholdingVatAmount(financeData, transactionType)
+      const netDue = isBill
+        ? financeData?.net_due || 0
+        : financeData?.net_due ?? financeData?.amount ?? 0
+      // net_due from Finance API already accounts for withholding, so use it directly for tender
       const paymentData = {
-        ...response.data,
-        befaPaymentId: response.data?.befaPaymentId || request.befaPaymentId,
-        cashierId: response.data?.cashierId || request.cashierId,
-        cashRegisterId: response.data?.cashRegisterId || request.cashRegisterId,
+        ...financeData,
+        withholdingVatAmount,
+        withholdingVatApplied: withholdingVatAmount > 0,
+        // Preserve the document reference used by the selected Finance flow.
+        befaPaymentId: isBill
+          ? financeData?.invoice_number || request.befaPaymentId
+          : financeData?.ref || request.befaPaymentId,
+        // Use provided IDs from form if available (Finance API doesn't provide these)
+        ...(request.cashierId && { cashierId: request.cashierId }),
+        ...(request.cashRegisterId && { cashRegisterId: request.cashRegisterId }),
+        financeCompany: request.company,
+        // Map currency
+        currencyCode: financeData?.currency?.code || 'BRR',
+        // Map customer/vendor name
+        customerName: isBill
+          ? financeData?.vendor?.name || ''
+          : financeData?.customer?.name || '',
+        customerTin,
+        // Map net_due to netAmount
+        netAmount: netDue,
+        grossAmount: isBill
+          ? financeData?.due || financeData?.net_due || 0
+          : financeData?.due ?? financeData?.net_due ?? financeData?.amount ?? 0,
+        // Add default payment tender (CASH) with net_due (already accounts for withholding)
+        paymentTenders: [{
+          paymentMethod: 'CASH',
+          paymentProvider: '',
+          amountTendered: netDue,
+          amountApplied: netDue,
+        }],
+        // Map line items from Finance API structure
+        lineItems: (() => {
+          const billItems = (financeData?.received_purchase_order_items || financeData?.bill_items || []).map(item => ({
+            itemCode: item?.item?.item_id || item.item_code || '',
+            itemName: item?.item?.name || item.item_name || item.description || '',
+            unitPrice: item.received_unit_price || item.unit_price || item.price || 0,
+            quantity: item.received_quantity || item.quantity || 1,
+            discountAmount: item.discount_amount || 0,
+            vatExempt: item.vat_exempt || false,
+            vatCategory: item.vat_category || 'STANDARD',
+          }))
+          const receiptItems = (financeData?.receipt_items || []).map(item => {
+            const quantity = Number(item?.quantity) || 1
+            const beforeTax = Number(item?.before_tax)
+            const taxRate = Number(item?.tax?.rate) || 0
+            const taxCode = item?.tax?.code || ''
+            const hasBeforeTax = item?.before_tax !== null
+              && item?.before_tax !== undefined
+              && Number.isFinite(beforeTax)
+            return {
+              itemCode: item?.item?.item_id
+                || item?.item_code
+                || item?.itemCode
+                || 'MISC',
+              itemName: item?.item?.name || item?.description || '',
+              unitPrice: hasBeforeTax
+                ? beforeTax / quantity
+                : Number(item?.item?.selling_price) || 0,
+              quantity,
+              discountAmount: 0,
+              vatExempt: taxCode.toUpperCase() === 'EXEMPT',
+              vatCategory: taxCode || (item?.tax && taxRate === 0 ? 'ZERO' : ''),
+            }
+          })
+          const items = isBill ? billItems : isReceipt ? receiptItems : []
+          // Fallback to a default line item if Finance API doesn't return any
+          if (items.length === 0) {
+            return [{
+              itemCode: 'MISC',
+              itemName: isBill ? 'Bill Payment' : 'Receipt Payment',
+              unitPrice: netDue,
+              quantity: 1,
+              discountAmount: 0,
+              vatExempt: false,
+              vatCategory: 'STANDARD',
+            }]
+          }
+          return items
+        })(),
+        // Set business transaction type
+        businessTransactionType: transactionType,
       }
 
       if (transactionType === 'SALE') {
@@ -84,7 +203,7 @@ export default function PaymentChannelRouter() {
             befaPaymentId: paymentData.befaPaymentId,
             paymentFlow: isPreAuth ? 'PRE_AUTH' : 'SALE',
             businessTransactionType: 'SALE',
-            from: location.pathname,
+            from: returnTo,
           },
         })
       } else {
@@ -93,6 +212,7 @@ export default function PaymentChannelRouter() {
             preloadedData: paymentData,
             transactionType: isPreAuth ? 'PRE_AUTH' : 'PURCHASE',
             businessTransactionType: 'PURCHASE',
+            from: returnTo,
           },
         })
       }
@@ -101,11 +221,15 @@ export default function PaymentChannelRouter() {
     } finally {
       setLoading(false)
     }
-  }, [identifiers, isPreAuth, location.pathname, navigate, transactionType])
+  }, [identifiers, isPreAuth, location.state?.from, navigate, transactionType])
 
   const handleTransactionTypeChange = (type) => {
     setTransactionType(type)
     setError('')
+  }
+
+  const handleCompanyChange = (value) => {
+    setIdentifiers((current) => ({ ...current, company: value }))
   }
 
   const handleReset = () => {
@@ -206,13 +330,20 @@ export default function PaymentChannelRouter() {
               </span>
             </label>
             <form onSubmit={loadPaymentData} className="space-y-5">
-              <div className="grid gap-4 sm:grid-cols-3">
+              <div className="grid gap-4 sm:grid-cols-2">
                 <Field
                   id="befa-payment-id"
                   label="BEFA Payment ID"
                   placeholder="e.g. BEFA-12345"
                   value={identifiers.befaPaymentId}
                   onChange={(value) => setIdentifiers((current) => ({ ...current, befaPaymentId: value }))}
+                />
+                <Field
+                  id="company"
+                  label="Company"
+                  placeholder="e.g. sample"
+                  value={identifiers.company}
+                  onChange={handleCompanyChange}
                 />
                 <Field
                   id="cashier-id"
@@ -230,7 +361,7 @@ export default function PaymentChannelRouter() {
                 />
               </div>
               <p className="text-xs text-gray-500">
-                BEFA Payment ID, Cashier ID, and Register ID are sent together to load the transaction.
+                BEFA Payment ID, Company, Cashier ID, and Register ID are sent together to load the transaction.
               </p>
               <ErrorNotice message={error} />
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -243,7 +374,7 @@ export default function PaymentChannelRouter() {
                   </Button>
                   <Button
                     type="submit"
-                    disabled={loading || Object.values(identifiers).some((value) => !value.trim())}
+                    disabled={loading || !identifiers.befaPaymentId.trim() || !identifiers.company.trim()}
                   >
                     {loading ? (
                       <>

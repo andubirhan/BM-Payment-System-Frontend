@@ -98,10 +98,7 @@ export default function Settings() {
         vatRates,
       })
       setVatRates(data.vatRates)
-      setServiceFeeRate(String(Number(data.serviceFeeRate) * 100))
-      setSaleWithholdingVatRate(String(Number(data.saleWithholdingVatRate || 0) * 100))
-      setPurchaseWithholdingVatRate(String(Number(data.purchaseWithholdingVatRate || 0) * 100))
-      setSaveMessage('VAT, service fee, and withholding VAT settings saved successfully.')
+      setSaveMessage('VAT and fee settings saved successfully.')
     } catch (error) {
       setPricingError(getApiErrorMessage(error, 'Unable to save VAT and fee settings.'))
     } finally {

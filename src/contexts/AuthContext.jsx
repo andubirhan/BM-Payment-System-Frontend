@@ -35,6 +35,7 @@ export const AuthProvider = ({ children }) => {
     return saved ? JSON.parse(saved) : null
   })
   const [loading, setLoading] = useState(false)
+  const [sessionReady, setSessionReady] = useState(false)
   const navigate = useNavigate()
 
   useEffect(() => {
@@ -54,11 +55,64 @@ export const AuthProvider = ({ children }) => {
   }, [user])
 
   useEffect(() => {
-    if (token && !isTokenUsable(token)) {
+    let active = true
+    const savedToken = localStorage.getItem(TOKEN_KEY)
+
+    const clearSession = () => {
       setToken(null)
       setUser(null)
+      localStorage.removeItem(TOKEN_KEY)
+      localStorage.removeItem(USER_KEY)
     }
-  }, [token])
+
+    if (!savedToken || !isTokenUsable(savedToken)) {
+      clearSession()
+      setSessionReady(true)
+      return () => {
+        active = false
+      }
+    }
+
+    const validateSession = async () => {
+      try {
+        const response = await fetch('/api/v1/auth/validate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: savedToken }),
+        })
+        if (!response.ok) {
+          if (response.status !== 401 && response.status !== 403) {
+            reportApiError({
+              response: { status: response.status, data: await response.json().catch(() => null) },
+              isAxiosError: true,
+            })
+          }
+          clearSession()
+          return
+        }
+
+        const data = await response.json()
+        if (data?.valid !== true) {
+          clearSession()
+          return
+        }
+        if (active) {
+          setToken(savedToken)
+          setUser((current) => current || { email: data.email, role: data.role })
+        }
+      } catch (error) {
+        clearSession()
+        reportApiError(error)
+      } finally {
+        if (active) setSessionReady(true)
+      }
+    }
+
+    validateSession()
+    return () => {
+      active = false
+    }
+  }, [])
 
   useEffect(() => {
     const handleUnauthorized = () => {
@@ -70,15 +124,17 @@ export const AuthProvider = ({ children }) => {
     return () => window.removeEventListener('pos-tax-vat:unauthorized', handleUnauthorized)
   }, [navigate])
 
-  const login = async (username, password) => {
+  const login = async (email, password) => {
     setLoading(true)
+    setToken(null)
+    setUser(null)
     try {
       let response
       try {
         response = await fetch('/api/v1/auth/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, password })
+          body: JSON.stringify({ email, password })
         })
       } catch (requestError) {
         throw reportApiError(requestError)
@@ -107,11 +163,15 @@ export const AuthProvider = ({ children }) => {
         })
       }
 
-      if (!data?.token) {
-        throw new ApiError({ message: 'The server response did not include a login token.' })
+      if (!isTokenUsable(data?.auth_token)) {
+        throw new ApiError({ message: 'The server did not return a valid sign-in token.' })
       }
-      setToken(data.token)
-      setUser({ username: data.username, role: data.role })
+      setToken(data.auth_token)
+      setUser({
+        username: data.username,
+        email: data.email || email,
+        role: data.role,
+      })
       navigate('/')
       return { success: true }
     } catch (error) {
@@ -127,7 +187,7 @@ export const AuthProvider = ({ children }) => {
     navigate('/login')
   }
 
-  const isAuthenticated = () => isTokenUsable(token)
+  const isAuthenticated = () => sessionReady && isTokenUsable(token)
 
   const hasRole = (requiredRole) => {
     if (!user) return false
@@ -143,6 +203,7 @@ export const AuthProvider = ({ children }) => {
     token,
     user,
     loading,
+    sessionReady,
     login,
     logout,
     isAuthenticated,

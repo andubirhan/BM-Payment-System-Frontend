@@ -1,0 +1,13 @@
+{
+  "folders": [
+    {
+      "name": "POS frontend",
+      "path": "."
+    },
+    {
+      "name": "POS Spring Boot backend",
+      "path": "../BM-Payment-System"
+    }
+  ],
+  "settings": {}
+}

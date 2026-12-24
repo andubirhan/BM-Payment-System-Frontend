@@ -9,6 +9,7 @@ import { searchAPI } from '@/lib/api'
 import { getApiErrorMessage } from '@/lib/apiError'
 import ErrorNotice from '@/components/ErrorNotice'
 import PersistentNotification from '@/components/PersistentNotification'
+import PaymentNotice from '@/components/PaymentNotice'
 import { format } from 'date-fns'
 import { formatCurrency, getStatusClasses, getStatusLabel } from '@/lib/format'
 
@@ -27,6 +28,7 @@ export default function Transactions() {
   const [paymentNotice, setPaymentNotice] = useState(location.state?.paymentNotice || null)
   const [popupNotice, setPopupNotice] = useState(location.state?.paymentNotice || null)
   const [transactionResponse, setTransactionResponse] = useState(location.state?.transactionResponse || null)
+  const dismissPopupNotice = useCallback(() => setPopupNotice(null), [])
 
   useEffect(() => {
     const notice = location.state?.paymentNotice
@@ -116,7 +118,7 @@ export default function Transactions() {
         <PersistentNotification
           type={popupNotice.type}
           message={popupNotice.message}
-          onClose={() => setPopupNotice(null)}
+          onClose={dismissPopupNotice}
           duration={3000}
         />
       )}
@@ -133,12 +135,7 @@ export default function Transactions() {
         </Link>
       </div>
 
-      {paymentNotice && (
-        <div className={`flex items-start justify-between gap-3 rounded-lg border px-4 py-3 text-sm ${paymentNotice.type === 'success' ? 'border-green-200 bg-green-50 text-green-900' : 'border-red-200 bg-red-50 text-red-900'}`} role={paymentNotice.type === 'success' ? 'status' : 'alert'}>
-          <span>{paymentNotice.message}</span>
-          <button type="button" onClick={() => setPaymentNotice(null)} className="font-semibold" aria-label="Dismiss payment notification">Dismiss</button>
-        </div>
-      )}
+      <PaymentNotice notice={paymentNotice} onDismiss={() => setPaymentNotice(null)} />
 
       {transactionResponse && (
         <Card>

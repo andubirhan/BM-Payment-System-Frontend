@@ -75,6 +75,8 @@ export default function Layout({ children }) {
   const currentPage = navItems.find((item) => item.path === location.pathname)
     || navItems.find((item) => item.path !== '/' && location.pathname.startsWith(item.path))
     || { label: 'Page' }
+  const userLabel = user?.username || user?.email || 'Unknown'
+  const userInitials = userLabel === 'Unknown' ? 'U' : userLabel.slice(0, 2).toUpperCase()
 
   return (
     <div className="min-h-screen bg-[#F6F4F2]">
@@ -154,8 +156,8 @@ export default function Layout({ children }) {
 
           <div className={cn("border-t border-[#393333]", sidebarCollapsed ? "p-3 md:px-2" : "p-4")}>
             {sidebarCollapsed ? (
-              <div className="mx-auto hidden h-9 w-9 items-center justify-center rounded-full bg-[#453033] text-xs font-semibold text-[#F3C7C7] md:flex" aria-label={user?.username || 'User'}>
-                {user?.username?.substring(0, 2).toUpperCase() || 'U'}
+              <div className="mx-auto hidden h-9 w-9 items-center justify-center rounded-full bg-[#453033] text-xs font-semibold text-[#F3C7C7] md:flex" aria-label={userLabel}>
+                {userInitials}
               </div>
             ) : (
               <div className="space-y-3">
@@ -165,7 +167,7 @@ export default function Layout({ children }) {
                   </div>
                   <div className="flex-1 min-w-0">
                     <p className="truncate text-xs text-[#AFA4A0]">Logged in as:</p>
-                    <p className="truncate text-sm font-medium text-[#F3EFED]">{user?.username || 'Unknown'}</p>
+                    <p className="truncate text-sm font-medium text-[#F3EFED]">{userLabel}</p>
                     <p className="text-xs text-[#AFA4A0]">{user?.role || 'User'}</p>
                   </div>
                 </div>
