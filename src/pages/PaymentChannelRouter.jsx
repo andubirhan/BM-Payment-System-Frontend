@@ -28,7 +28,7 @@ const INITIAL_IDENTIFIERS = {
   befaPaymentId: '',
   cashierId: 'cashier-001',
   cashRegisterId: 'reg-001',
-  company: 'sample',
+  company: 'BM Tech',
 }
 
 function generateFallbackTin() {
