@@ -3,7 +3,7 @@ import { Printer, Search as SearchIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
-import UnifiedReceiptModal from '@/components/UnifiedReceiptModal'
+import { openReceiptPopupWindow, openUnifiedReceiptPopup } from '@/features/receipt/openUnifiedReceiptPopup'
 import ErrorNotice from '@/components/ErrorNotice'
 import { searchAPI, transactionAPI } from '@/lib/api'
 import { getApiErrorMessage } from '@/lib/apiError'
@@ -31,7 +31,6 @@ export default function ReprintReceipt() {
   const [results, setResults] = useState([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const [receiptState, setReceiptState] = useState(null)
 
   const updateFilter = (key, value) => setFilters((current) => ({ ...current, [key]: value }))
 
@@ -69,14 +68,24 @@ export default function ReprintReceipt() {
   }
 
   const openReceipt = async (record) => {
+    const popup = openReceiptPopupWindow()
     setError('')
+    let countError = ''
+    try {
+      await transactionAPI.recordReceiptPrint(record.transactionId)
+    } catch {
+      countError = 'Reprint request count could not be saved.'
+    }
     try {
       const response = await transactionAPI.getById(record.transactionId)
       const transaction = response.data?.body ?? response.data?.data ?? response.data
-      setReceiptState({
+      const opened = openUnifiedReceiptPopup({
+        popup,
         transaction,
         businessTransactionType: record.businessTransactionType || record.transactionType,
       })
+      if (!opened) setError('The browser blocked the receipt popup. Allow popups and try again.')
+      if (countError) setError(countError)
     } catch (requestError) {
       setError(getApiErrorMessage(requestError, 'Unable to load the receipt transaction.'))
     }
@@ -133,12 +142,6 @@ export default function ReprintReceipt() {
         </Card>
       )}
 
-      <UnifiedReceiptModal
-        open={Boolean(receiptState)}
-        transaction={receiptState?.transaction}
-        businessTransactionType={receiptState?.businessTransactionType}
-        onClose={() => setReceiptState(null)}
-      />
     </div>
   )
 }

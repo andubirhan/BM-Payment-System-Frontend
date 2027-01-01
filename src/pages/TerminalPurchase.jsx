@@ -11,7 +11,7 @@ import CurrencySelect from '@/components/CurrencySelect'
 import PaymentMethodSelector from '@/components/PaymentMethodSelector'
 import { simulateBankPurchase } from '@/features/pos-terminal/deviceBridge'
 import Notification from '@/components/Notification'
-import UnifiedReceiptModal from '@/components/UnifiedReceiptModal'
+import { openReceiptPopupWindow, openUnifiedReceiptPopup } from '@/features/receipt/openUnifiedReceiptPopup'
 
 const terminalId = 'POS-DEVICE-001'
 const createIdempotencyKey = () => globalThis.crypto?.randomUUID?.()
@@ -101,7 +101,6 @@ export default function TerminalPurchase() {
   const [terminalScenarios, setTerminalScenarios] = useState([])
   const [terminalScenarioId, setTerminalScenarioId] = useState('')
   const [terminalScenarioError, setTerminalScenarioError] = useState('')
-  const [receiptState, setReceiptState] = useState(null)
   const returnTimer = useRef(null)
 
   useEffect(() => {
@@ -454,8 +453,15 @@ export default function TerminalPurchase() {
   }
 
   const pay = async () => {
-    if (!payment || busy) return
-    if (!validate()) return
+    const receiptPopup = !isPreAuthFlow ? openReceiptPopupWindow() : null
+    if (!payment || busy) {
+      receiptPopup?.close()
+      return
+    }
+    if (!validate()) {
+      receiptPopup?.close()
+      return
+    }
     
     setBusy(true); setError('')
     try {
@@ -584,18 +590,25 @@ export default function TerminalPurchase() {
       setNotification(notice)
 
       if (isSuccess && !isPreAuthFlow) {
-        setReceiptState({
+        const opened = openUnifiedReceiptPopup({
+          popup: receiptPopup,
           transaction: record,
           payment,
           businessTransactionType: 'SALE',
-          notice,
+          onPopupClose: () => returnToPage(notice, '/search'),
+          autoPrint: true,
         })
+        if (!opened) {
+          setNotification({ type: 'warning', message: 'Allow browser popups to open the receipt.' })
+        }
       } else if (isSuccess || isFailure) {
+        if (isFailure) receiptPopup?.close()
         returnTimer.current = setTimeout(() => {
           returnToPage(notice, '/search')
         }, 2000)
       }
     } catch (requestError) {
+      receiptPopup?.close()
       setState({ code: 'OUTCOME_UNKNOWN', message: 'Payment outcome is unknown. Check status before retrying.' })
       setError(getApiErrorMessage(requestError, 'No final payment response was received.'))
       setNotification({
@@ -606,6 +619,7 @@ export default function TerminalPurchase() {
   }
 
   const checkStatus = async () => {
+    const receiptPopup = openReceiptPopupWindow()
     setBusy(true); setError(''); setState({ code: 'CHECKING', message: 'Checking payment status…' })
     try {
       const record = (await bankPaymentAPI.getStatus(payment.befaPaymentId)).data
@@ -630,11 +644,24 @@ export default function TerminalPurchase() {
       }
       setNotification(notice)
       if (isSettled || isDeclined) {
-        returnTimer.current = setTimeout(() => {
-          returnToPage(notice, '/search')
-        }, 2000)
+        if (isSettled) {
+          openUnifiedReceiptPopup({
+            popup: receiptPopup,
+            transaction: record,
+            payment,
+            businessTransactionType: 'SALE',
+            onPopupClose: () => returnToPage(notice, '/search'),
+            autoPrint: true,
+          })
+        } else {
+          receiptPopup?.close()
+          returnTimer.current = setTimeout(() => returnToPage(notice, '/search'), 2000)
+        }
+      } else {
+        receiptPopup?.close()
       }
     } catch (requestError) {
+      receiptPopup?.close()
       setState({ code: 'OUTCOME_UNKNOWN', message: 'Status could not be confirmed.' })
       setError(getApiErrorMessage(requestError, 'Unable to check payment status.'))
       setNotification({
@@ -650,7 +677,6 @@ export default function TerminalPurchase() {
     setResult(null)
     setError('')
     setNotification(null)
-    setReceiptState(null)
     setValidationErrors({})
     setApplyWithholdingVat(false)
     setWithholdingInputSource('')
@@ -670,17 +696,6 @@ export default function TerminalPurchase() {
         if (event.target === event.currentTarget) closeTerminal()
       }}
     >
-      <UnifiedReceiptModal
-        open={Boolean(receiptState)}
-        transaction={receiptState?.transaction}
-        payment={receiptState?.payment}
-        businessTransactionType={receiptState?.businessTransactionType}
-        onClose={() => {
-          const state = receiptState
-          setReceiptState(null)
-          if (state) returnToPage(state.notice, '/search')
-        }}
-      />
       <section
         role="dialog"
         aria-modal="true"

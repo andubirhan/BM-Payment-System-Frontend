@@ -15,7 +15,7 @@ import { calculateTotals, roundMoney, validateTenderTotal } from '@/lib/pricing'
 import { getWithholdingVatAmount } from '@/lib/withholding'
 import ErrorNotice from '@/components/ErrorNotice'
 import PersistentNotification from '@/components/PersistentNotification'
-import UnifiedReceiptModal from '@/components/UnifiedReceiptModal'
+import { openReceiptPopupWindow, openUnifiedReceiptPopup } from '@/features/receipt/openUnifiedReceiptPopup'
 
 function formatDateTime(value) {
   if (!value) return '-'
@@ -265,7 +265,6 @@ export default function NewTransaction({ actionsOnly = false }) {
   const [actionIdempotencyKey, setActionIdempotencyKey] = useState(createIdempotencyKey)
   const [payment, setPayment] = useState(null)
   const [result, setResult] = useState(null)
-  const [receiptState, setReceiptState] = useState(null)
   const [loadingPayment, setLoadingPayment] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [loadError, setLoadError] = useState('')
@@ -682,6 +681,7 @@ export default function NewTransaction({ actionsOnly = false }) {
     }
       setSubmitting(true)
     setSubmitError('')
+    const receiptPopup = transactionType === 'PURCHASE' ? openReceiptPopupWindow() : null
     try {
       let response
       if (transactionType === 'PURCHASE' || transactionType === 'PRE_AUTH') {
@@ -751,12 +751,15 @@ export default function NewTransaction({ actionsOnly = false }) {
             : ''
         const message = `${transactionTypeLabel(transactionType)} transaction completed successfully.${approvalNotice}`
         if (transactionType === 'PURCHASE') {
-          setReceiptState({
+          const opened = openUnifiedReceiptPopup({
+            popup: receiptPopup,
             transaction,
             payment,
             businessTransactionType: 'PURCHASE',
-            notice: { type: 'success', message },
+            onPopupClose: () => returnWithNotice('success', message, transaction),
+            autoPrint: true,
           })
+          if (!opened) returnWithNotice('success', message, transaction)
         } else {
           returnWithNotice('success', message, transaction)
         }
@@ -765,6 +768,7 @@ export default function NewTransaction({ actionsOnly = false }) {
       }
       await loadPendingTransactions(pendingRange)
     } catch (error) {
+      receiptPopup?.close()
       if (!error.status || error.status >= 500) setOutcomeUnknown(true)
       else {
         const errorResponse = error.response?.data?.body ?? error.response?.data ?? { message: getApiErrorMessage(error, 'Unable to process this transaction.') }
@@ -1273,17 +1277,6 @@ export default function NewTransaction({ actionsOnly = false }) {
         </Card>
       )}
 
-      <UnifiedReceiptModal
-        open={Boolean(receiptState)}
-        transaction={receiptState?.transaction}
-        payment={receiptState?.payment}
-        businessTransactionType={receiptState?.businessTransactionType}
-        onClose={() => {
-          const state = receiptState
-          setReceiptState(null)
-          if (state) returnWithNotice(state.notice.type, state.notice.message, state.transaction)
-        }}
-      />
 
       <div ref={pendingSectionRef}>
       <Card>

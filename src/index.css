@@ -2,6 +2,34 @@
 @tailwind components;
 @tailwind utilities;
 
+* {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+*:hover {
+  scrollbar-color: rgba(107, 114, 128, 0.55) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+  background: transparent;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border-radius: 9999px;
+}
+
+*:hover::-webkit-scrollbar-thumb {
+  background-color: rgba(107, 114, 128, 0.55);
+}
+
 @layer base {
   :root {
     --background: 30 18% 97%;
@@ -192,6 +220,31 @@ html.fiscal-print-mode .fiscal-receipt-page .print\:block {
 @media print {
   html.fiscal-print-mode body * {
     visibility: hidden !important;
+  }
+
+  .receipt-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .receipt-scrollbar::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+  }
+
+  .receipt-scrollbar:hover {
+    scrollbar-width: thin;
+    scrollbar-color: #9ca3af transparent;
+  }
+
+  .receipt-scrollbar:hover::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  .receipt-scrollbar:hover::-webkit-scrollbar-thumb {
+    background: #9ca3af;
+    border-radius: 999px;
   }
 
   html.fiscal-print-mode .fiscal-receipt-page,

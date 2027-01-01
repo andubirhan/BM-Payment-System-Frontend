@@ -26,6 +26,7 @@ const About = lazy(() => import('@/pages/About'))
 const Contact = lazy(() => import('@/pages/Contact'))
 const SystemHealth = lazy(() => import('@/pages/SystemHealth'))
 const ReprintReceipt = lazy(() => import('@/pages/ReprintReceipt'))
+const ReceiptCustomization = lazy(() => import('@/pages/ReceiptCustomization'))
 
 function App() {
   return (
@@ -54,6 +55,7 @@ function App() {
                             <Route path="/transactions/:transactionId" element={<TransactionDetail />} />
                             <Route path="/search" element={<Search />} />
                             <Route path="/reprint" element={<ReprintReceipt />} />
+                            <Route path="/receipt-customization" element={<ReceiptCustomization />} />
                             <Route path="/bank-payments" element={<BankPayments />} />
                             <Route path="/sales" element={<Sales />} />
                             <Route path="/reports" element={<Reports />} />

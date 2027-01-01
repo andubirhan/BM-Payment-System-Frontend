@@ -1,6 +1,8 @@
 import { Printer, X } from 'lucide-react'
 import { createPortal } from 'react-dom'
+import { useEffect, useRef, useState } from 'react'
 import { formatCurrency, formatDateTime, getStatusLabel } from '@/lib/format'
+import { transactionAPI } from '@/lib/api'
 
 function finiteAmount(value) {
   const amount = Number(value)
@@ -58,6 +60,7 @@ function normalizeReceipt({ transaction, payment, businessTransactionType }) {
     vatAmount,
     serviceFeeAmount,
     withholdingVatAmount,
+    receiptPrintCount: transaction?.receiptPrintCount ?? payment?.receiptPrintCount ?? 0,
     transactionId: transaction?.transactionId || '',
     befaPaymentId: transaction?.befaPaymentId || payment?.befaPaymentId || '',
     bankTransactionId: transaction?.bankTransactionId || payment?.bankTransactionId || '',
@@ -74,8 +77,14 @@ export default function UnifiedReceiptModal({
   payment,
   businessTransactionType,
 }) {
-  if (!open) return null
   const receipt = normalizeReceipt({ transaction, payment, businessTransactionType })
+  const receiptRef = useRef(null)
+  const [printCount, setPrintCount] = useState(receipt.receiptPrintCount)
+  const [countError, setCountError] = useState('')
+  useEffect(() => {
+    setPrintCount(receipt.receiptPrintCount)
+  }, [receipt.receiptPrintCount])
+  if (!open) return null
   const itemRows = receipt.lineItems.map((item, index) => ({
     key: `${item?.itemCode || item?.item_code || 'item'}-${index}`,
     code: item?.itemCode || item?.item_code || item?.item?.item_id || 'MISC',
@@ -92,48 +101,76 @@ export default function UnifiedReceiptModal({
     amount: finiteAmount(tender?.amountApplied ?? tender?.amount_tendered ?? tender?.amountTendered),
   }))
 
-  const printReceipt = () => window.print()
+  const printReceipt = async () => {
+    setCountError('')
+    const popup = window.open('', 'receipt-print', 'width=900,height=700,scrollbars=yes,resizable=yes')
+    if (!popup) {
+      setCountError('The browser blocked the receipt popup. Allow popups and try again.')
+      return
+    }
+    if (!receipt.transactionId) {
+      setCountError('Receipt print count could not be saved because the transaction ID is missing.')
+    } else {
+      try {
+        const response = await transactionAPI.recordReceiptPrint(receipt.transactionId)
+        const nextCount = response.data?.receiptPrintCount ?? printCount + 1
+        setPrintCount(nextCount)
+        const countLabel = receiptRef.current?.querySelector('[data-print-count]')
+        if (countLabel) countLabel.textContent = `Print/reprint count: ${nextCount}`
+      } catch {
+        setCountError('Receipt print count could not be saved. The receipt will still print.')
+      }
+    }
+
+    const clone = receiptRef.current?.cloneNode(true)
+    if (!clone) {
+      popup.close()
+      setCountError('The receipt could not be prepared for printing.')
+      return
+    }
+    clone.querySelectorAll('.receipt-no-print').forEach((element) => element.remove())
+    const stylesheetLinks = Array.from(document.querySelectorAll('link[rel="stylesheet"]'))
+      .map((link) => `<link rel="stylesheet" href="${link.href}">`)
+      .join('')
+    popup.document.open()
+    popup.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Payment receipt</title>${stylesheetLinks}<style>
+      @page { size: A4 portrait; margin: 10mm; }
+      body { margin: 0; color: #111; font-family: Arial, sans-serif; }
+      .unified-receipt-print {
+        width: 100% !important;
+        max-width: none !important;
+        max-height: none !important;
+        overflow: visible !important;
+        border: 0 !important;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+      }
+      table { width: 100%; border-collapse: collapse; }
+      th, td { padding: 8px 4px; }
+      tr { break-inside: avoid; page-break-inside: avoid; }
+      .receipt-totals, .receipt-payment-methods { break-inside: avoid; page-break-inside: avoid; }
+      .text-gray-500 { color: #6b7280; }
+      .font-semibold { font-weight: 600; }
+      .font-medium { font-weight: 500; }
+      .text-right { text-align: right; }
+      .text-center { text-align: center; }
+      .border-b { border-bottom: 1px solid #d1d5db; }
+      .border-t { border-top: 1px solid #d1d5db; }
+      .break-all { word-break: break-all; }
+    </style></head><body>${clone.outerHTML}</body></html>`)
+    popup.document.close()
+    popup.focus()
+    popup.onafterprint = () => popup.close()
+    popup.print()
+    setTimeout(() => {
+      if (!popup.closed) popup.close()
+    }, 1000)
+  }
 
   return createPortal(
     <>
-      <style>{`
-        @media print {
-          @page {
-            size: A4 portrait;
-            margin: 10mm;
-          }
-          html, body {
-            height: auto !important;
-            overflow: visible !important;
-            margin: 0 !important;
-          }
-          body > *:not(.unified-receipt-portal) {
-            display: none !important;
-          }
-          .unified-receipt-portal {
-            display: block !important;
-            position: static !important;
-          }
-          .unified-receipt-print {
-            position: static !important;
-            width: 100% !important;
-            max-width: none !important;
-            max-height: none !important;
-            overflow: visible !important;
-            margin: 0 !important;
-            border: 0 !important;
-            border-radius: 0 !important;
-            box-shadow: none !important;
-          }
-          .receipt-no-print { display: none !important; }
-          tr, .receipt-totals, .receipt-payment-methods {
-            break-inside: avoid;
-            page-break-inside: avoid;
-          }
-        }
-      `}</style>
       <div className="unified-receipt-portal fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4">
-        <div className="unified-receipt-print max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-xl bg-white shadow-2xl">
+        <div ref={receiptRef} className="unified-receipt-print max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-xl bg-white shadow-2xl">
           <div className="receipt-no-print flex items-center justify-between border-b border-gray-200 px-5 py-4">
             <h2 className="text-lg font-semibold text-gray-900">Payment receipt</h2>
             <button type="button" onClick={onClose} aria-label="Close receipt" className="rounded p-2 text-gray-500 hover:bg-gray-100">
@@ -203,6 +240,7 @@ export default function UnifiedReceiptModal({
             )}
 
             <p className="mt-8 text-center text-xs text-gray-500">Thank you for your payment.</p>
+            <p data-print-count className="mt-2 text-center text-xs text-gray-500">Print/reprint count: {printCount}</p>
           </div>
 
           <div className="receipt-no-print flex justify-end gap-3 border-t border-gray-200 px-5 py-4">
@@ -210,6 +248,7 @@ export default function UnifiedReceiptModal({
             <button type="button" onClick={printReceipt} className="inline-flex items-center gap-2 rounded-lg bg-[#9B2635] px-4 py-2 text-sm font-medium text-white hover:bg-[#7D1E2A]">
               <Printer className="h-4 w-4" /> Print receipt
             </button>
+            {countError && <p className="text-xs text-red-700" role="alert">{countError}</p>}
           </div>
         </div>
       </div>

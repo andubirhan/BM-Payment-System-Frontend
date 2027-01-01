@@ -583,6 +583,8 @@ export const transactionAPI = {
     if (transaction) return Promise.resolve(responseOf(transaction))
     return api.get(API_ENDPOINTS.transactions.byId(transactionId), config)
   },
+  recordReceiptPrint: (transactionId) =>
+    api.post(`/transactions/${encodeURIComponent(transactionId)}/receipt-print`),
   getAll: (params = {}) => isLocalPosDataMode()
     ? Promise.resolve(responseOf(pageOf(filterMockTransactions(params), params)))
     : pageResponse(api.get(API_ENDPOINTS.transactions.all, { params })),
@@ -736,6 +738,11 @@ export const currencyAPI = {
     }
     return api.put(API_ENDPOINTS.settings.currency, { currencyCode })
   },
+}
+
+export const receiptTemplateAPI = {
+  get: () => api.get('/settings/receipt-template'),
+  update: (template) => api.put('/settings/receipt-template', { template: JSON.stringify(template) }),
 }
 
 export const pricingAPI = {
