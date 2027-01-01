@@ -55,7 +55,7 @@ export default function PersistentNotification({ type = 'info', message, onClose
   const Icon = style.icon
 
   return (
-    <div className={`fixed top-4 right-4 z-50 max-w-md rounded-lg border p-4 shadow-lg transition-all duration-500 ease-out ${style.container} ${fading ? '-translate-y-2 opacity-0' : 'translate-y-0 opacity-100'}`}>
+    <div className={`fixed top-0 left-0 right-0 z-50 border-b p-4 shadow-lg transition-all duration-500 ease-out ${style.container} ${fading ? '-translate-y-full opacity-0' : 'translate-y-0 opacity-100'}`}>
       <div className="flex items-start gap-3">
         <Icon className={`mt-0.5 h-5 w-5 shrink-0 ${style.iconColor}`} aria-hidden="true" />
         <div className="flex-1">

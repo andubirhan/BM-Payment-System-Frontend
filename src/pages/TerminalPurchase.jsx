@@ -3,13 +3,15 @@ import { CheckCircle2, CircleAlert, Clock3, CreditCard, LoaderCircle, RefreshCw,
 import { useNavigate, useLocation } from 'react-router-dom'
 import { bankPaymentAPI, pricingAPI, transactionAPI } from '@/lib/api'
 import { formatCurrency, getCurrencyCode, getStatusLabel } from '@/lib/format'
-import { calculateLineItemTotal, calculateTotals, roundMoney } from '@/lib/pricing'
+import { calculateLineItemTotal, calculateTotals, roundMoney, validateTenderTotal } from '@/lib/pricing'
 import { getWithholdingVatAmount } from '@/lib/withholding'
 import { getApiErrorMessage } from '@/lib/apiError'
 import { isValidCalendarDate } from '@/lib/dateValidation'
 import CurrencySelect from '@/components/CurrencySelect'
+import PaymentMethodSelector from '@/components/PaymentMethodSelector'
 import { simulateBankPurchase } from '@/features/pos-terminal/deviceBridge'
 import Notification from '@/components/Notification'
+import UnifiedReceiptModal from '@/components/UnifiedReceiptModal'
 
 const terminalId = 'POS-DEVICE-001'
 const createIdempotencyKey = () => globalThis.crypto?.randomUUID?.()
@@ -26,7 +28,7 @@ const initialLineItem = {
 }
 
 const initialPaymentTender = {
-  paymentMethod: 'CASH',
+  paymentMethod: 'BANK_TRANSFER',
   paymentProvider: '',
   amountTendered: '',
 }
@@ -55,6 +57,12 @@ function toFormLineItem(item) {
 
 function calculateTotalTendered(paymentTenders) {
   return paymentTenders.reduce((sum, tender) => sum + (Number(tender.amountTendered) || 0), 0)
+}
+
+function toFiniteAmount(value) {
+  if (value === null || value === undefined || String(value).trim() === '') return NaN
+  const amount = Number(value)
+  return Number.isFinite(amount) ? amount : NaN
 }
 
 const settled = (status) => ['SUCCESS', 'COMPLETED', 'SETTLED', 'AUTHORIZED', 'AUTHORISED', 'PAID'].includes(String(status || '').trim().toUpperCase())
@@ -93,6 +101,7 @@ export default function TerminalPurchase() {
   const [terminalScenarios, setTerminalScenarios] = useState([])
   const [terminalScenarioId, setTerminalScenarioId] = useState('')
   const [terminalScenarioError, setTerminalScenarioError] = useState('')
+  const [receiptState, setReceiptState] = useState(null)
   const returnTimer = useRef(null)
 
   useEffect(() => {
@@ -169,6 +178,11 @@ export default function TerminalPurchase() {
     const preloadedBefaId = location.state?.befaPaymentId
     
     if (preloadedData) {
+      const preloadedAmountDue = toFiniteAmount(preloadedData.netAmount)
+      const fallbackAmountDue = toFiniteAmount(preloadedData.amountInCents ?? preloadedData.grossAmount)
+      const defaultTenderAmount = Number.isFinite(preloadedAmountDue)
+        ? preloadedAmountDue
+        : Number.isFinite(fallbackAmountDue) ? fallbackAmountDue : null
       setPricesIncludeVat(true)
       setPayment({
         ...preloadedData,
@@ -182,7 +196,17 @@ export default function TerminalPurchase() {
         customerName: preloadedData.customerName || current.customerName,
         customerTin: preloadedData.customerTin || current.customerTin,
         lineItems: Array.isArray(preloadedData.lineItems) ? preloadedData.lineItems.map(toFormLineItem) : [],
-        paymentTenders: preloadedData.paymentTenders?.length ? preloadedData.paymentTenders : current.paymentTenders,
+        paymentTenders: preloadedData.paymentTenders?.length
+          ? preloadedData.paymentTenders.map((tender, index) => (
+              index === 0 && defaultTenderAmount !== null
+                ? {
+                    ...tender,
+                    amountTendered: String(defaultTenderAmount),
+                    amountApplied: String(defaultTenderAmount),
+                  }
+                : tender
+            ))
+          : current.paymentTenders,
       }))
       setState({ code: 'IDLE', message: 'Payment data loaded from router. Ready to process.' })
     }
@@ -224,6 +248,10 @@ export default function TerminalPurchase() {
     ? Number(payment.amountInCents ?? payment.netAmount ?? payment.grossAmount)
     : null
   const invoiceTotal = Number.isFinite(amountOnlySource) ? amountOnlySource : totals.totalNet
+  const finalAmountDue = payment ? toFiniteAmount(payment.netAmount) : NaN
+  const amountDueSource = Number.isFinite(finalAmountDue)
+    ? finalAmountDue
+    : toFiniteAmount(payment?.amountInCents ?? payment?.grossAmount)
   const withholdingVatRate = withholdingInputSource === 'percentage'
     ? Number(withholdingRateInput) / 100
     : withholdingInputSource === 'amount' && totals.totalVat > 0
@@ -236,7 +264,9 @@ export default function TerminalPurchase() {
     : 0
   const displayedWithholdingVatRate = applyWithholdingVat
     ? withholdingVatRate : saleWithholdingVatRate
-  const amountDue = roundMoney(Math.max(0, invoiceTotal - withholdingVatAmount))
+  const amountDue = Number.isFinite(finalAmountDue)
+    ? roundMoney(Math.max(0, finalAmountDue))
+    : roundMoney(Math.max(0, Number.isFinite(amountDueSource) ? amountDueSource : invoiceTotal))
   const totalTendered = calculateTotalTendered(form.paymentTenders)
   const changeDue = roundMoney(Math.max(0, totalTendered - amountDue))
 
@@ -386,7 +416,8 @@ export default function TerminalPurchase() {
       }
     })
 
-    if (roundMoney(totalTendered) < amountDue) errors.total = 'Payment amount is insufficient'
+    const tenderValidation = validateTenderTotal(form.paymentTenders, amountDue)
+    if (!tenderValidation.valid) errors.total = tenderValidation.message
 
     setValidationErrors(errors)
     return Object.keys(errors).length === 0
@@ -552,7 +583,14 @@ export default function TerminalPurchase() {
       }
       setNotification(notice)
 
-      if (isSuccess || isFailure) {
+      if (isSuccess && !isPreAuthFlow) {
+        setReceiptState({
+          transaction: record,
+          payment,
+          businessTransactionType: 'SALE',
+          notice,
+        })
+      } else if (isSuccess || isFailure) {
         returnTimer.current = setTimeout(() => {
           returnToPage(notice, '/search')
         }, 2000)
@@ -612,6 +650,7 @@ export default function TerminalPurchase() {
     setResult(null)
     setError('')
     setNotification(null)
+    setReceiptState(null)
     setValidationErrors({})
     setApplyWithholdingVat(false)
     setWithholdingInputSource('')
@@ -631,6 +670,17 @@ export default function TerminalPurchase() {
         if (event.target === event.currentTarget) closeTerminal()
       }}
     >
+      <UnifiedReceiptModal
+        open={Boolean(receiptState)}
+        transaction={receiptState?.transaction}
+        payment={receiptState?.payment}
+        businessTransactionType={receiptState?.businessTransactionType}
+        onClose={() => {
+          const state = receiptState
+          setReceiptState(null)
+          if (state) returnToPage(state.notice, '/search')
+        }}
+      />
       <section
         role="dialog"
         aria-modal="true"
@@ -999,61 +1049,13 @@ export default function TerminalPurchase() {
                   )}
                 </div>
 
-                <div className="rounded-lg border border-slate-700 bg-slate-900/50 p-4">
-                  <div className="mb-3 flex items-center justify-between">
-                    <h3 className="text-sm font-semibold text-slate-300">Payment tenders</h3>
-                    <button
-                      type="button"
-                      className="flex items-center gap-1 rounded bg-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-slate-600"
-                      onClick={addPaymentTender}
-                    >
-                      <Plus className="h-3 w-3" /> Add
-                    </button>
-                  </div>
-                  {form.paymentTenders.map((tender, index) => (
-                    <div key={index} className="mb-3 rounded border border-slate-700 bg-slate-950/50 p-3">
-                      <div className="mb-2 flex justify-between">
-                        <span className="text-xs text-slate-400">Payment {index + 1}</span>
-                        {form.paymentTenders.length > 1 && (
-                          <button
-                            type="button"
-                            className="text-rose-400 hover:text-rose-300"
-                            onClick={() => removePaymentTender(index)}
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        )}
-                      </div>
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        <div>
-                          <label className="block text-xs text-slate-300">Method</label>
-                          <select
-                            className="mt-1 w-full rounded border border-slate-600 bg-slate-950 px-2 py-1.5 text-xs text-white outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400"
-                            value={tender.paymentMethod}
-                            onChange={(e) => updateForm(`paymentTenders.${index}.paymentMethod`, e.target.value)}
-                          >
-                            <option value="CASH">Cash</option>
-                            <option value="CARD">Card</option>
-                            <option value="MOBILE_MONEY">Mobile Money</option>
-                            <option value="QR">QR Code</option>
-                            <option value="BANK_TRANSFER">Bank Transfer</option>
-                          </select>
-                        </div>
-                        <Field
-                          label="Amount"
-                          value={tender.amountTendered}
-                          onChange={(value) => updateForm(`paymentTenders.${index}.amountTendered`, value)}
-                          error={validationErrors[`paymentTenders.${index}.amountTendered`]}
-                          type="number"
-                          step="0.01"
-                        />
-                      </div>
-                    </div>
-                  ))}
-                  {validationErrors.paymentTenders && (
-                    <p className="text-xs text-rose-400">{validationErrors.paymentTenders}</p>
-                  )}
-                </div>
+                <PaymentMethodSelector
+                  tenders={form.paymentTenders}
+                  onTendersChange={(updated) => setForm(current => ({ ...current, paymentTenders: updated }))}
+                  amountDue={amountDue}
+                  currencyCode={currencyCode}
+                  dark={true}
+                />
               </div>
             )}
           </section>

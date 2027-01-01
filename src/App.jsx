@@ -25,6 +25,7 @@ const TestTransactionBuilder = lazy(() => import('@/pages/TestTransactionBuilder
 const About = lazy(() => import('@/pages/About'))
 const Contact = lazy(() => import('@/pages/Contact'))
 const SystemHealth = lazy(() => import('@/pages/SystemHealth'))
+const ReprintReceipt = lazy(() => import('@/pages/ReprintReceipt'))
 
 function App() {
   return (
@@ -52,6 +53,7 @@ function App() {
                             <Route path="/terminal/purchase" element={<TerminalPurchase />} />
                             <Route path="/transactions/:transactionId" element={<TransactionDetail />} />
                             <Route path="/search" element={<Search />} />
+                            <Route path="/reprint" element={<ReprintReceipt />} />
                             <Route path="/bank-payments" element={<BankPayments />} />
                             <Route path="/sales" element={<Sales />} />
                             <Route path="/reports" element={<Reports />} />

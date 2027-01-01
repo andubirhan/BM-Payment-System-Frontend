@@ -2,6 +2,39 @@ export function roundMoney(value) {
   return Math.round((value + Number.EPSILON) * 100) / 100
 }
 
+export function validateTenderTotal(tenders, amountDue) {
+  const totalTendered = roundMoney(tenders.reduce(
+    (sum, tender) => sum + (Number(tender?.amountTendered) || 0),
+    0,
+  ))
+  const due = roundMoney(Number(amountDue) || 0)
+  if (totalTendered < due) {
+    return { valid: false, code: 'UNDERPAID', message: 'Payment amount is insufficient.' }
+  }
+  if (totalTendered === due) {
+    return { valid: true, code: 'EXACT', changeDue: 0 }
+  }
+
+  const changeDue = roundMoney(totalTendered - due)
+  const hasCashTender = tenders.some((tender) =>
+    String(tender?.paymentMethod || '').toUpperCase() === 'CASH')
+  if (!hasCashTender) {
+    return {
+      valid: false,
+      code: 'OVERPAID_NON_CASH',
+      message: 'Overpayment is allowed only when a cash payment tender is used.',
+    }
+  }
+  if (changeDue >= 200) {
+    return {
+      valid: false,
+      code: 'CHANGE_TOO_LARGE',
+      message: 'Cash change must be less than 200 birr.',
+    }
+  }
+  return { valid: true, code: 'CASH_OVERPAY', changeDue }
+}
+
 export function calculateLineItemTotal(item, pricesIncludeVat, applyCustomerFee, vatRates, serviceFeeRate) {
   const unitPrice = Number(item.unitPrice) || 0
   const quantity = Number(item.quantity) || 0

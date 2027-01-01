@@ -6,14 +6,16 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import CurrencySelect from '@/components/CurrencySelect'
+import PaymentMethodSelector from '@/components/PaymentMethodSelector'
 import { bankPaymentAPI, paymentIntegrationConfig, pricingAPI, transactionAPI } from '@/lib/api'
 import { getApiErrorMessage } from '@/lib/apiError'
 import { isValidCalendarDate } from '@/lib/dateValidation'
 import { formatCurrency, getCurrencyCode, getStatusClasses, getStatusLabel } from '@/lib/format'
-import { calculateTotals, roundMoney } from '@/lib/pricing'
+import { calculateTotals, roundMoney, validateTenderTotal } from '@/lib/pricing'
 import { getWithholdingVatAmount } from '@/lib/withholding'
 import ErrorNotice from '@/components/ErrorNotice'
 import PersistentNotification from '@/components/PersistentNotification'
+import UnifiedReceiptModal from '@/components/UnifiedReceiptModal'
 
 function formatDateTime(value) {
   if (!value) return '-'
@@ -70,15 +72,6 @@ function ensureIdempotencyKey(value) {
 
 const BEFA_TRANSACTION_TYPES = ['PURCHASE', 'PRE_AUTH']
 const ACTION_TRANSACTION_TYPES = ['CAPTURE', 'CANCEL_AUTH', 'REFUND', 'REVERSAL']
-const PAYMENT_METHOD_OPTIONS = [
-  { value: 'CASH', label: 'Cash' },
-  { value: 'CARD', label: 'Card' },
-  { value: 'MOBILE_MONEY', label: 'Mobile money' },
-  { value: 'QR', label: 'QR payment' },
-  { value: 'BANK_TRANSFER', label: 'Bank transfer' },
-  { value: 'CHECK', label: 'Check' },
-  { value: 'VOUCHER', label: 'Voucher' },
-]
 
 function transactionTypeLabel(transactionType) {
   return {
@@ -143,17 +136,17 @@ function transactionRequestFrom(
   withholdingInputSource,
   withholdingVatRate,
   withholdingVatAmount,
-  fallbackTenderMethod,
+  paymentTenders,
   withholdingCertificateNumber,
   withholdingCertificateDate,
   tenderAmount,
   transactionCurrencyCode,
 ) {
   const finalAmountDue = tenderAmount && Number(tenderAmount) > 0 ? Number(tenderAmount) : amountDue
-  const sourceTenders = hasUsablePaymentTenders(payment.paymentTenders)
-    ? adjustTenderAmounts(payment.paymentTenders, finalAmountDue)
+  const sourceTenders = hasUsablePaymentTenders(paymentTenders)
+    ? adjustTenderAmounts(paymentTenders, finalAmountDue)
     : [{
-        paymentMethod: fallbackTenderMethod,
+        paymentMethod: 'CASH',
         paymentProvider: '',
         amountTendered: finalAmountDue,
         amountApplied: finalAmountDue,
@@ -265,11 +258,14 @@ export default function NewTransaction({ actionsOnly = false }) {
   const [captureAmount, setCaptureAmount] = useState('')
   const [refundAmount, setRefundAmount] = useState('')
   const [tenderAmount, setTenderAmount] = useState('')
-  const [fallbackTenderMethod, setFallbackTenderMethod] = useState('CASH')
+  const [paymentTenders, setPaymentTenders] = useState([
+    { paymentMethod: 'BANK_TRANSFER', paymentProvider: '', amountTendered: '' }
+  ])
   const [actionReason, setActionReason] = useState('')
   const [actionIdempotencyKey, setActionIdempotencyKey] = useState(createIdempotencyKey)
   const [payment, setPayment] = useState(null)
   const [result, setResult] = useState(null)
+  const [receiptState, setReceiptState] = useState(null)
   const [loadingPayment, setLoadingPayment] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [loadError, setLoadError] = useState('')
@@ -331,7 +327,14 @@ export default function NewTransaction({ actionsOnly = false }) {
     : 0
   const displayedWithholdingVatRate = applyWithholdingVat
     ? withholdingVatRate : configuredWithholdingVatRate
-  const amountDue = Math.max(0, Math.round((authorizationAmount - withholdingVatAmount + Number.EPSILON) * 100) / 100)
+  const loadedAmountDue = payment?.netAmount !== null
+    && payment?.netAmount !== undefined
+    && String(payment?.netAmount).trim() !== ''
+    ? Number(payment.netAmount)
+    : NaN
+  const amountDue = Number.isFinite(loadedAmountDue)
+    ? Math.max(0, Math.round((loadedAmountDue + Number.EPSILON) * 100) / 100)
+    : Math.max(0, Math.round((authorizationAmount - withholdingVatAmount + Number.EPSILON) * 100) / 100)
   const handleWithholdingToggle = (checked) => {
     setApplyWithholdingVat(checked)
     if (checked && configuredWithholdingVatRate > 0) {
@@ -603,6 +606,13 @@ export default function NewTransaction({ actionsOnly = false }) {
       setValidationErrors({ pricing: `No active VAT rate is configured for ${inactiveVatCategories[0].vatCategory || 'a line item'}.` })
       return
     }
+    if (!actionsOnly && usesBefaPreview) {
+      const tenderValidation = validateTenderTotal(paymentTenders, amountDue)
+      if (!tenderValidation.valid) {
+        setValidationErrors({ total: tenderValidation.message })
+        return
+      }
+    }
     if (transactionType === 'CAPTURE' && (!Number.isFinite(Number(captureAmount))
       || Math.round(Number(captureAmount) * 100) !== Number(captureAmount) * 100
       || !(Number(captureAmount) > 0))) {
@@ -690,7 +700,7 @@ export default function NewTransaction({ actionsOnly = false }) {
           withholdingInputSource,
           withholdingVatRate,
           withholdingVatAmount,
-          fallbackTenderMethod,
+          paymentTenders,
           withholdingCertificateNumber,
           withholdingCertificateDate,
           tenderAmount,
@@ -739,11 +749,17 @@ export default function NewTransaction({ actionsOnly = false }) {
           : approvalStatus === 'NEEDS_ATTENTION'
             ? ' Finance approval needs attention; the payment remains successful.'
             : ''
-        returnWithNotice(
-          'success',
-          `${transactionTypeLabel(transactionType)} transaction completed successfully.${approvalNotice}`,
-          transaction,
-        )
+        const message = `${transactionTypeLabel(transactionType)} transaction completed successfully.${approvalNotice}`
+        if (transactionType === 'PURCHASE') {
+          setReceiptState({
+            transaction,
+            payment,
+            businessTransactionType: 'PURCHASE',
+            notice: { type: 'success', message },
+          })
+        } else {
+          returnWithNotice('success', message, transaction)
+        }
       } else if (['FAILED', 'FAILURE', 'UNSUCCESSFUL', 'UNSUCCESS', 'ERROR', 'DECLINED', 'REJECTED', 'CANCELLED', 'CANCELED'].includes(resultStatus)) {
         returnWithNotice('error', `Transaction failed${transaction?.message ? `: ${transaction.message}` : '.'}`, transaction)
       }
@@ -795,20 +811,6 @@ export default function NewTransaction({ actionsOnly = false }) {
   const usesBefaPreview = BEFA_TRANSACTION_TYPES.includes(transactionType)
   const selectedTypeLabel = transactionTypeLabel(transactionType)
   const actionAvailable = isActionAvailable(transactionType, payment)
-  const hasPreviewTenders = hasUsablePaymentTenders(payment?.paymentTenders)
-  const displayedTenders = payment
-    ? usesBefaPreview
-      ? hasPreviewTenders
-        ? adjustTenderAmounts(payment.paymentTenders, amountDue)
-        : [{
-            paymentMethod: fallbackTenderMethod,
-            paymentProvider: '',
-            amountTendered: amountDue,
-            amountApplied: amountDue,
-          }]
-      : payment.paymentTenders || []
-    : []
-  const displayedPaymentTotal = getPaymentTotal({ ...payment, paymentTenders: displayedTenders })
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
@@ -1052,29 +1054,6 @@ export default function NewTransaction({ actionsOnly = false }) {
                   ) : null}
                 </section>
               )}
-              {usesBefaPreview && (
-                <section className="rounded-lg border border-gray-200 bg-gray-50 p-4" aria-label="Calculated payment amounts">
-                  <h2 className="mb-3 text-sm font-semibold text-gray-900">Calculated amount</h2>
-                  <dl className="space-y-2 text-sm">
-                    <div className="flex justify-between gap-4"><dt className="text-gray-600">Subtotal before VAT</dt><dd className="font-medium text-gray-900">{formatCurrency(pricingTotals.totalGross, transactionCurrencyCode)}</dd></div>
-                    <div className="flex justify-between gap-4"><dt className="text-gray-600">VAT</dt><dd className="font-medium text-gray-900">{formatCurrency(pricingTotals.totalVat, transactionCurrencyCode)}</dd></div>
-                    {applyWithholdingVat && (
-                      <div className="flex justify-between gap-4 text-amber-800"><dt>Withholding VAT</dt><dd className="font-medium">−{formatCurrency(withholdingVatAmount, transactionCurrencyCode)}</dd></div>
-                    )}
-                    <div className="flex justify-between gap-4"><dt className="text-gray-600">Customer service fee</dt><dd className="font-medium text-gray-900">{formatCurrency(pricingTotals.totalServiceFee, transactionCurrencyCode)}</dd></div>
-                    <div className="flex justify-between gap-4 border-t border-gray-200 pt-2"><dt className="font-semibold text-gray-800">Invoice total</dt><dd className="font-bold text-gray-900">{formatCurrency(authorizationAmount, transactionCurrencyCode)}</dd></div>
-                    <div className="flex justify-between gap-4"><dt className="font-semibold text-gray-800">Cash/card due / authorization hold</dt><dd className="font-bold text-gray-900">{formatCurrency(amountDue, transactionCurrencyCode)}</dd></div>
-                  </dl>
-                  {pricingError && <p className="mt-3 text-sm text-red-700" role="alert">{pricingError}</p>}
-                  {validationErrors.pricing && <p className="mt-3 text-sm text-red-700" role="alert">{validationErrors.pricing}</p>}
-                  {pricingReady && inactiveVatCategories.length > 0 && (
-                    <p className="mt-3 text-sm text-red-700" role="alert">
-                      No active VAT rate is configured for {inactiveVatCategories[0].vatCategory || 'a line item'}.
-                    </p>
-                  )}
-                  {!pricingReady && !pricingError && <p className="mt-3 text-sm text-gray-500">Loading tax and fee settings...</p>}
-                </section>
-              )}
               <section aria-labelledby="request-details-heading">
                 <h2 id="request-details-heading" className="mb-3 text-sm font-semibold text-gray-900">Request details</h2>
                 <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -1113,54 +1092,12 @@ export default function NewTransaction({ actionsOnly = false }) {
                           <td className="px-4 py-3 font-medium text-gray-900">{item.itemName || 'Item'}</td>
                           <td className="px-4 py-3 text-gray-600">{item.itemCode || '-'}</td>
                           <td className="px-4 py-3 text-right text-gray-600">{Number(item.quantity || 0).toLocaleString()}</td>
-                          <td className="px-4 py-3 text-right text-gray-600">{formatCurrency(item.unitPrice, usesBefaPreview ? transactionCurrencyCode : payment.currencyCode)}</td>
+                          <td className="px-4 py-3 text-right text-gray-600">{formatCurrency(item.unitPriceBeforeVat || item.unitPrice, usesBefaPreview ? transactionCurrencyCode : payment.currencyCode)}</td>
                           <td className="px-4 py-3 text-gray-600">{item.vatExempt ? 'Exempt' : item.vatCategory || 'Standard'}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
-                </div>
-              </section>
-
-              <section aria-labelledby="tenders-heading">
-                <h2 id="tenders-heading" className="mb-3 text-sm font-semibold text-gray-900">Payment breakdown</h2>
-                {usesBefaPreview && !hasPreviewTenders && (
-                  <div className="mb-4 grid gap-3 rounded-lg border border-blue-200 bg-blue-50 p-4 sm:grid-cols-2">
-                    <Field label="Payment method">
-                      <select
-                        value={fallbackTenderMethod}
-                        onChange={(event) => setFallbackTenderMethod(event.target.value)}
-                        className="mt-1 w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:border-[#9B2635] focus:outline-none focus:ring-2 focus:ring-[#9B2635]"
-                      >
-                        {PAYMENT_METHOD_OPTIONS.map((option) => (
-                          <option key={option.value} value={option.value}>{option.label}</option>
-                        ))}
-                      </select>
-                    </Field>
-                    <Field label={`Tender amount (${transactionCurrencyCode})`}>
-                      <Input
-                        type="number"
-                        value={amountDue.toFixed(2)}
-                        readOnly
-                        aria-describedby="automatic-tender-amount-help"
-                      />
-                    </Field>
-                    <p id="automatic-tender-amount-help" className="text-xs text-blue-900 sm:col-span-2">
-                      This single tender is set to the exact amount due after VAT and withholding. It updates automatically when the calculated amount changes.
-                    </p>
-                  </div>
-                )}
-                <div className="space-y-2">
-                  {displayedTenders.map((tender, index) => (
-                    <div key={`${tender.paymentMethod || 'tender'}-${index}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-200 px-4 py-3">
-                      <div><p className="text-sm font-medium text-gray-900">{tender.paymentMethod || 'Payment'}</p><p className="text-xs text-gray-500">{tender.paymentProvider || 'Provider not specified'}</p></div>
-                      <p className="font-semibold text-gray-900">{formatCurrency(tender.amountTendered, usesBefaPreview ? transactionCurrencyCode : payment.currencyCode)}</p>
-                    </div>
-                  ))}
-                  <div className="flex items-center justify-between border-t border-gray-200 pt-3">
-                    <span className="text-sm font-semibold text-gray-700">Total tendered</span>
-                    <span className="text-lg font-bold text-gray-900">{formatCurrency(displayedPaymentTotal, usesBefaPreview ? transactionCurrencyCode : payment.currencyCode)}</span>
-                  </div>
                 </div>
               </section>
 
@@ -1215,6 +1152,44 @@ export default function NewTransaction({ actionsOnly = false }) {
                 </span>
                 {validationErrors.tenderAmount && <span className="block text-xs text-red-700">{validationErrors.tenderAmount}</span>}
               </Field>}
+
+              {/* Payment Breakdown - Bottom Section */}
+              {usesBefaPreview && (
+                <section className="mt-8 border-t border-gray-200 pt-6" aria-labelledby="payment-breakdown-heading">
+                  <h2 id="payment-breakdown-heading" className="mb-4 text-lg font-semibold text-gray-900">Payment Breakdown</h2>
+                  
+                  {/* Summary Section */}
+                  <div className="mb-4 rounded-lg border border-gray-200 bg-gray-50 p-4">
+                    <h3 className="mb-3 text-sm font-semibold text-gray-900">Summary</h3>
+                    <dl className="space-y-2 text-sm">
+                      <div className="flex justify-between gap-4"><dt className="text-gray-600">Subtotal before VAT</dt><dd className="font-medium text-gray-900">{formatCurrency(pricingTotals.totalGross, transactionCurrencyCode)}</dd></div>
+                      <div className="flex justify-between gap-4"><dt className="text-gray-600">VAT</dt><dd className="font-medium text-gray-900">{formatCurrency(pricingTotals.totalVat, transactionCurrencyCode)}</dd></div>
+                      {applyWithholdingVat && (
+                        <div className="flex justify-between gap-4 text-amber-800"><dt>Withholding VAT</dt><dd className="font-medium">−{formatCurrency(withholdingVatAmount, transactionCurrencyCode)}</dd></div>
+                      )}
+                      <div className="flex justify-between gap-4"><dt className="text-gray-600">Customer service fee</dt><dd className="font-medium text-gray-900">{formatCurrency(pricingTotals.totalServiceFee, transactionCurrencyCode)}</dd></div>
+                      <div className="flex justify-between gap-4 border-t border-gray-200 pt-2"><dt className="font-semibold text-gray-800">Invoice total</dt><dd className="font-bold text-gray-900">{formatCurrency(authorizationAmount, transactionCurrencyCode)}</dd></div>
+                      <div className="flex justify-between gap-4"><dt className="font-semibold text-gray-800">Cash/card due / authorization hold</dt><dd className="font-bold text-gray-900">{formatCurrency(amountDue, transactionCurrencyCode)}</dd></div>
+                    </dl>
+                    {pricingError && <p className="mt-3 text-sm text-red-700" role="alert">{pricingError}</p>}
+                    {validationErrors.pricing && <p className="mt-3 text-sm text-red-700" role="alert">{validationErrors.pricing}</p>}
+                    {pricingReady && inactiveVatCategories.length > 0 && (
+                      <p className="mt-3 text-sm text-red-700" role="alert">
+                        No active VAT rate is configured for {inactiveVatCategories[0].vatCategory || 'a line item'}.
+                      </p>
+                    )}
+                    {!pricingReady && !pricingError && <p className="mt-3 text-sm text-gray-500">Loading tax and fee settings...</p>}
+                  </div>
+
+                  {/* Payment Methods */}
+                  <PaymentMethodSelector
+                    tenders={paymentTenders}
+                    onTendersChange={setPaymentTenders}
+                    amountDue={amountDue}
+                    currencyCode={transactionCurrencyCode}
+                  />
+                </section>
+              )}
 
               {actionsOnly && !actionAvailable && (
                 <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" role="status">
@@ -1297,6 +1272,18 @@ export default function NewTransaction({ actionsOnly = false }) {
           </CardContent>
         </Card>
       )}
+
+      <UnifiedReceiptModal
+        open={Boolean(receiptState)}
+        transaction={receiptState?.transaction}
+        payment={receiptState?.payment}
+        businessTransactionType={receiptState?.businessTransactionType}
+        onClose={() => {
+          const state = receiptState
+          setReceiptState(null)
+          if (state) returnWithNotice(state.notice.type, state.notice.message, state.transaction)
+        }}
+      />
 
       <div ref={pendingSectionRef}>
       <Card>

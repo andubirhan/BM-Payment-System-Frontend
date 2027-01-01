@@ -116,9 +116,11 @@ export const AuthProvider = ({ children }) => {
 
   useEffect(() => {
     const handleUnauthorized = () => {
+      localStorage.removeItem(TOKEN_KEY)
+      localStorage.removeItem(USER_KEY)
       setToken(null)
       setUser(null)
-      navigate('/login', { replace: true, state: { sessionExpired: true } })
+      window.location.replace('/login')
     }
     window.addEventListener('pos-tax-vat:unauthorized', handleUnauthorized)
     return () => window.removeEventListener('pos-tax-vat:unauthorized', handleUnauthorized)

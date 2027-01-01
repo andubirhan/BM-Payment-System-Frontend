@@ -112,9 +112,15 @@ for (const client of [api, integrationClient]) {
       // Dispatch error to global error context for display
       // Show: 400 (bad requests), 500+ (server errors)
       // Don't show: 404 (not found - handled gracefully by UI)
-      reportApiError(error, {
-        dispatchUnauthorized: !error.config?.suppressSessionLogout,
-      })
+      const status = error.response?.status ?? error.status
+      if (status === 401 && !error.config?.suppressSessionLogout) {
+        window.dispatchEvent(new CustomEvent('pos-tax-vat:unauthorized'))
+      }
+      if (!error.config?.suppressApiError) {
+        reportApiError(error, {
+          dispatchUnauthorized: false,
+        })
+      }
       return Promise.reject(ApiError.from(error))
     },
   )
@@ -572,10 +578,10 @@ export const transactionAPI = {
     }
     return api.post(API_ENDPOINTS.transactions.reverse(transactionId), data)
   },
-  getById: (transactionId) => {
+  getById: (transactionId, config = {}) => {
     const transaction = getMockTransaction(transactionId)
     if (transaction) return Promise.resolve(responseOf(transaction))
-    return api.get(API_ENDPOINTS.transactions.byId(transactionId))
+    return api.get(API_ENDPOINTS.transactions.byId(transactionId), config)
   },
   getAll: (params = {}) => isLocalPosDataMode()
     ? Promise.resolve(responseOf(pageOf(filterMockTransactions(params), params)))
@@ -791,6 +797,18 @@ export const adminAPI = {
   getSystemHealth: () => integrationClient.get('/api/v1/admin/system-health'),
 }
 
+// Payment Methods API
+export const paymentMethodAPI = {
+  getActive: async () => {
+    const response = await api.get('/api/v1/pos/payment-methods')
+    return { ...response, data: rowsFrom(response.data) }
+  },
+  getByCode: async (code) => {
+    const response = await api.get(`/api/v1/pos/payment-methods/${encodeURIComponent(code)}`)
+    return { ...response, data: response.data?.body ?? response.data?.data ?? response.data }
+  },
+}
+
 export const bankPaymentAPI = {
   getTerminalScenarios: async () => {
     const response = await integrationClient.get(API_ENDPOINTS.bankPayments.terminalScenarios)
@@ -843,7 +861,6 @@ export const bankPaymentAPI = {
     const response = await integrationClient.get(API_ENDPOINTS.finance.receiptByPaymentId, {
       params: { befaPaymentId },
       headers,
-      suppressSessionLogout: true,
     })
     const data = response.data?.body ?? response.data
     return { ...response, data }
@@ -893,18 +910,20 @@ export const bankPaymentAPI = {
     const candidates = [...new Set([searchValue, searchValue.toLocaleUpperCase()])]
     for (const candidate of candidates) {
       try {
-        const response = await integrationClient.get(API_ENDPOINTS.bankPayments.lookup(candidate))
+        const response = await integrationClient.get(API_ENDPOINTS.bankPayments.lookup(candidate), {
+          suppressApiError: true,
+        })
         return { ...response, data: response.data?.body ?? response.data?.data ?? response.data }
       } catch (error) {
-        if (error.status !== 404) throw error
+        if (error.status !== 404 && error.status !== 400) throw error
         lookupError = error
       }
     }
 
     try {
-      return await transactionAPI.getById(searchValue)
+      return await transactionAPI.getById(searchValue, { suppressApiError: true })
     } catch (error) {
-      if (error.status !== 404) throw error
+      if (error.status !== 404 && error.status !== 400) throw error
       lookupError = error
     }
 

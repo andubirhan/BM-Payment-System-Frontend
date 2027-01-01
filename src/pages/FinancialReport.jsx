@@ -196,8 +196,8 @@ export default function FinancialReport() {
       ['Unsettled activity', 'Status', 'Count', 'Net amount', 'Amount paid'],
       ...outstandingActivity.map((row) => [transactionLabel(String(row.transactionType || '').toUpperCase()), row.status, row.transactionCount, row.netAmount, row.amountPaid]),
       [],
-      ['Payment methods', 'Tenders', 'Amount applied'],
-      ...paymentMethods.map((row) => [row.paymentMethod, row.tenderCount, row.amountApplied]),
+      ['Payment methods', 'Tenders', 'Transactions', 'Total tendered', 'Total applied', 'Total change'],
+      ...paymentMethods.map((row) => [row.paymentMethod, row.tenderCount, row.transactionCount, row.totalTendered, row.totalApplied, row.totalChange]),
     ]
     const csv = rows.map((row) => row.map(csvCell).join(',')).join('\r\n')
     const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' })
@@ -403,8 +403,8 @@ export default function FinancialReport() {
               {paymentMethods.length === 0 ? <p className="py-6 text-center text-sm text-gray-500">No payment tenders for this period.</p> : (
                 <div className={`${zoomedPanel === 'payment' ? 'max-h-[70vh]' : 'max-h-80'} overflow-y-auto rounded-lg border border-gray-200`} style={{ scrollbarWidth: 'auto' }}>
                   <Table>
-                    <TableHeader className="sticky top-0 bg-gray-50"><TableRow><TableHead>Method</TableHead><TableHead className="text-right">Tenders</TableHead><TableHead className="text-right">Amount applied</TableHead></TableRow></TableHeader>
-                    <TableBody>{paymentMethods.map((row) => <TableRow key={row.paymentMethod}><TableCell className="font-medium">{String(row.paymentMethod || '').replaceAll('_', ' ')}</TableCell><TableCell className="text-right tabular-nums">{Number(row.tenderCount) || 0}</TableCell><TableCell className="text-right tabular-nums">{formatCurrency(row.amountApplied)}</TableCell></TableRow>)}</TableBody>
+                    <TableHeader className="sticky top-0 bg-gray-50"><TableRow><TableHead>Method</TableHead><TableHead className="text-right">Tenders</TableHead><TableHead className="text-right">Transactions</TableHead><TableHead className="text-right">Total tendered</TableHead><TableHead className="text-right">Total applied</TableHead><TableHead className="text-right">Total change</TableHead></TableRow></TableHeader>
+                    <TableBody>{paymentMethods.map((row) => <TableRow key={row.paymentMethod}><TableCell className="font-medium">{String(row.paymentMethod || '').replaceAll('_', ' ')}</TableCell><TableCell className="text-right tabular-nums">{Number(row.tenderCount) || 0}</TableCell><TableCell className="text-right tabular-nums">{Number(row.transactionCount) || 0}</TableCell><TableCell className="text-right tabular-nums">{formatCurrency(row.totalTendered)}</TableCell><TableCell className="text-right tabular-nums">{formatCurrency(row.totalApplied)}</TableCell><TableCell className="text-right tabular-nums">{formatCurrency(row.totalChange)}</TableCell></TableRow>)}</TableBody>
                   </Table>
                 </div>
               )}
@@ -484,8 +484,8 @@ export default function FinancialReport() {
               )}
               {zoomedPanel === 'payment' && (
                 <Table>
-                  <TableHeader className="sticky top-0 bg-gray-50"><TableRow><TableHead>Method</TableHead><TableHead className="text-right">Tenders</TableHead><TableHead className="text-right">Amount applied</TableHead></TableRow></TableHeader>
-                  <TableBody>{paymentMethods.map((row) => <TableRow key={row.paymentMethod}><TableCell className="font-medium">{String(row.paymentMethod || '').replaceAll('_', ' ')}</TableCell><TableCell className="text-right tabular-nums">{Number(row.tenderCount) || 0}</TableCell><TableCell className="text-right tabular-nums">{formatCurrency(row.amountApplied)}</TableCell></TableRow>)}</TableBody>
+                  <TableHeader className="sticky top-0 bg-gray-50"><TableRow><TableHead>Method</TableHead><TableHead className="text-right">Tenders</TableHead><TableHead className="text-right">Transactions</TableHead><TableHead className="text-right">Total tendered</TableHead><TableHead className="text-right">Total applied</TableHead><TableHead className="text-right">Total change</TableHead></TableRow></TableHeader>
+                  <TableBody>{paymentMethods.map((row) => <TableRow key={row.paymentMethod}><TableCell className="font-medium">{String(row.paymentMethod || '').replaceAll('_', ' ')}</TableCell><TableCell className="text-right tabular-nums">{Number(row.tenderCount) || 0}</TableCell><TableCell className="text-right tabular-nums">{Number(row.transactionCount) || 0}</TableCell><TableCell className="text-right tabular-nums">{formatCurrency(row.totalTendered)}</TableCell><TableCell className="text-right tabular-nums">{formatCurrency(row.totalApplied)}</TableCell><TableCell className="text-right tabular-nums">{formatCurrency(row.totalChange)}</TableCell></TableRow>)}</TableBody>
                 </Table>
               )}
             </div>

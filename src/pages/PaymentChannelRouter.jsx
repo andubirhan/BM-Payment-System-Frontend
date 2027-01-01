@@ -8,6 +8,7 @@ import { bankPaymentAPI } from '@/lib/api'
 import { getApiErrorMessage } from '@/lib/apiError'
 import { getWithholdingVatAmount } from '@/lib/withholding'
 import ErrorNotice from '@/components/ErrorNotice'
+import Notification from '@/components/Notification'
 
 const TRANSACTION_OPTIONS = {
   SALE: {
@@ -54,6 +55,7 @@ export default function PaymentChannelRouter() {
   const [identifiers, setIdentifiers] = useState(INITIAL_IDENTIFIERS)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [notification, setNotification] = useState(null)
 
   const loadPaymentData = useCallback(async (event) => {
     event.preventDefault()
@@ -109,8 +111,8 @@ export default function PaymentChannelRouter() {
       const customerTin = String(partyTin ?? '').trim() || generateFallbackTin()
       const withholdingVatAmount = getWithholdingVatAmount(financeData, transactionType)
       const netDue = isBill
-        ? financeData?.net_due || 0
-        : financeData?.net_due ?? financeData?.amount ?? 0
+        ? financeData?.net_due ?? financeData?.unpaid_amount ?? financeData?.due ?? 0
+        : financeData?.net_due ?? financeData?.unreceived_amount ?? financeData?.amount ?? 0
       // net_due from Finance API already accounts for withholding, so use it directly for tender
       const paymentData = {
         ...financeData,
@@ -217,7 +219,17 @@ export default function PaymentChannelRouter() {
         })
       }
     } catch (requestError) {
-      setError(getApiErrorMessage(requestError, 'Unable to load BEFA payment data.'))
+      const errorMessage = getApiErrorMessage(requestError, 'Unable to load BEFA payment data.')
+      setError(errorMessage)
+
+      // Check if it's a draft status error and show notification
+      if (errorMessage.toLowerCase().includes('draft status')) {
+        const notificationMessage = transactionType === 'PURCHASE'
+          ? 'Bill is in draft status and cannot be used for payment'
+          : 'Receipt is in draft status and cannot be used for payment'
+
+        setNotification({ type: 'error', message: notificationMessage })
+      }
     } finally {
       setLoading(false)
     }
@@ -235,12 +247,21 @@ export default function PaymentChannelRouter() {
   const handleReset = () => {
     setIdentifiers(INITIAL_IDENTIFIERS)
     setError('')
+    setNotification(null)
   }
 
   const selectedOption = TRANSACTION_OPTIONS[transactionType]
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
+      {notification && (
+        <Notification
+          type={notification.type}
+          message={notification.message}
+          duration={3000}
+          onClose={() => setNotification(null)}
+        />
+      )}
       <div className="flex items-start gap-4">
         <button
           type="button"

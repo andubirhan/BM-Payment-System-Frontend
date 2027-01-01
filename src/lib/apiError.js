@@ -101,11 +101,12 @@ export class ApiError extends Error {
 
 export function reportApiError(error, { dispatchUnauthorized = true } = {}) {
   const apiError = ApiError.from(error)
+  const rawStatus = error?.response?.status ?? error?.status ?? apiError.status
   const isReportableHttpFailure = apiError.status >= 400 && apiError.status !== 404
   const isNetworkFailure = apiError.status === null && apiError.code !== 'ERR_CANCELED'
 
   if (typeof window !== 'undefined' && (isReportableHttpFailure || isNetworkFailure)) {
-    if (apiError.status === 401 && dispatchUnauthorized) {
+    if (rawStatus === 401 && dispatchUnauthorized) {
       window.dispatchEvent(new CustomEvent('pos-tax-vat:unauthorized'))
     }
     window.dispatchEvent(new CustomEvent('pos-tax-vat:error', { detail: apiError }))
